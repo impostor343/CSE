@@ -44,6 +44,7 @@ public final class LumaSyncContract {
     private LumaSyncContract() {}
 
     public static final int SCHEMA_VERSION = 1;
+    public static final int PLANS_SCHEMA_VERSION = 1;
 
     public static final String BYTEWISE_PACKAGE = "PKG";
     public static final String LUMA_PACKAGE = "LUMA_PKG";
@@ -59,6 +60,7 @@ public final class LumaSyncContract {
     public static final String PATH_META = "meta";
     public static final String PATH_EVENTS = "events";
     public static final String PATH_SNAPSHOT = "snapshot";
+    public static final String PATH_PLANS = "plans";
 
     // Method and Bundle keys for immediate Binder push into Luma's ingest provider
     public static final String METHOD_INGEST_EVENT = "ingestEvent";
@@ -81,6 +83,7 @@ public final class LumaSyncContract {
     public static final String EVENT_SESSION_REOPENED = "SESSION_REOPENED";
     public static final String EVENT_SNAPSHOT_RESET = "SNAPSHOT_RESET";
     public static final String EVENT_SNAPSHOT_READY = "SNAPSHOT_READY";
+    public static final String EVENT_PLANS_UPDATED = "PLANS_UPDATED";
 
     // Acknowledgement statuses returned by Luma
     public static final String ACK_OK = "ACK";
@@ -249,8 +252,10 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 import org.json.JSONArray;
@@ -259,14 +264,16 @@ import org.json.JSONObject;
 /**
  * Private SQLite storage owned exclusively by Bytewise for offline Luma synchronization.
  * Stores:
- *   1) session_records: canonical read-only mirror of Bytewise completions (active + reopened)
- *   2) outbox_events:   durable append-only delivery queue with deduplication and retry state
- *   3) sync_meta:       sync lineage (source_epoch), snapshot hash, and watermark state
+ *   1) session_records:  canonical read-only mirror of Bytewise completions (active + reopened)
+ *   2) planned_sessions: canonical read-only mirror of Bytewise date-wise planned lectures
+ *   3) outbox_events:    durable append-only delivery queue with deduplication and retry state
+ *   4) sync_meta:        sync lineage (source_epoch), snapshot/plans hashes, and watermark state
  */
 public final class LumaSyncDbHelper extends SQLiteOpenHelper {
     private static final String DB_NAME = "bytewise_luma_sync.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
     private static final int ACKED_RETENTION_LIMIT = 500;
+    private static final int MAX_INLINE_PLAN_ITEMS = 250;
 
     private static volatile LumaSyncDbHelper instance;
 
@@ -340,6 +347,20 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
         }
     }
 
+    public static final class PlansSyncResult {
+        public final boolean changed;
+        public final int plannedCount;
+        public final int moduleCount;
+        public final String plansHash;
+
+        public PlansSyncResult(boolean changed, int plannedCount, int moduleCount, String plansHash) {
+            this.changed = changed;
+            this.plannedCount = plannedCount;
+            this.moduleCount = moduleCount;
+            this.plansHash = plansHash;
+        }
+    }
+
     private LumaSyncDbHelper(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
         setWriteAheadLoggingEnabled(true);
@@ -397,11 +418,43 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
             "  v TEXT NOT NULL" +
             ")"
         );
+
+        createPlannedSessionsTable(db);
+    }
+
+    private void createPlannedSessionsTable(SQLiteDatabase db) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS planned_sessions (" +
+            "  plan_item_id TEXT PRIMARY KEY," +
+            "  module_id TEXT NOT NULL," +
+            "  module_name TEXT NOT NULL," +
+            "  scheduled_date TEXT NOT NULL," +
+            "  day INTEGER NOT NULL," +
+            "  session_id TEXT NOT NULL," +
+            "  topic_id TEXT NOT NULL," +
+            "  topic_name TEXT NOT NULL," +
+            "  title TEXT NOT NULL," +
+            "  phase TEXT NOT NULL," +
+            "  estimated_time TEXT NOT NULL," +
+            "  day_focus TEXT NOT NULL," +
+            "  order_in_day INTEGER NOT NULL," +
+            "  sessions_in_day INTEGER NOT NULL," +
+            "  plan_reason TEXT NOT NULL," +
+            "  plan_updated_at TEXT NOT NULL," +
+            "  source_epoch TEXT NOT NULL," +
+            "  updated_at TEXT NOT NULL" +
+            ")"
+        );
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_planned_sessions_date ON planned_sessions(scheduled_date, order_in_day)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_planned_sessions_module ON planned_sessions(module_id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_planned_sessions_day ON planned_sessions(day)");
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // Version 1 initial schema; future upgrades must remain additive to preserve history.
+        if (oldVersion < 2) {
+            createPlannedSessionsTable(db);
+        }
     }
 
     public static String nowIso() {
@@ -488,6 +541,53 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
                   .append(c.getString(3)).append('|')
                   .append(c.isNull(4) ? "" : c.getString(4)).append('|')
                   .append(c.getInt(5)).append('\n');
+            }
+        } finally {
+            c.close();
+        }
+        String hash = LumaSyncAuth.sha256Hex(sb.toString().getBytes(StandardCharsets.UTF_8));
+        return hash == null ? "" : hash;
+    }
+
+    private ContentValues plannedToValues(JSONObject item, String epoch, String updatedAt) {
+        ContentValues cv = new ContentValues();
+        cv.put("plan_item_id", safeStr(item, "planItemId"));
+        cv.put("module_id", safeStr(item, "moduleId"));
+        cv.put("module_name", safeStr(item, "moduleName"));
+        cv.put("scheduled_date", safeStr(item, "scheduledDate"));
+        cv.put("day", item.optInt("day", 0));
+        cv.put("session_id", safeStr(item, "sessionId"));
+        cv.put("topic_id", safeStr(item, "topicId"));
+        cv.put("topic_name", safeStr(item, "topicName"));
+        cv.put("title", safeStr(item, "title"));
+        cv.put("phase", safeStr(item, "phase"));
+        cv.put("estimated_time", safeStr(item, "estimatedTime"));
+        cv.put("day_focus", safeStr(item, "dayFocus"));
+        cv.put("order_in_day", item.optInt("orderInDay", 0));
+        cv.put("sessions_in_day", item.optInt("sessionsInDay", 1));
+        cv.put("plan_reason", safeStr(item, "planReason"));
+        cv.put("plan_updated_at", safeStr(item, "planUpdatedAt"));
+        cv.put("source_epoch", epoch);
+        cv.put("updated_at", updatedAt);
+        return cv;
+    }
+
+    private String recomputePlansHash(SQLiteDatabase db) {
+        StringBuilder sb = new StringBuilder();
+        Cursor c = db.query(
+            "planned_sessions",
+            new String[]{"plan_item_id", "module_id", "scheduled_date", "day", "order_in_day", "sessions_in_day", "day_focus"},
+            null, null, null, null, "scheduled_date ASC, module_id ASC, order_in_day ASC, day ASC"
+        );
+        try {
+            while (c.moveToNext()) {
+                sb.append(c.getString(0)).append('|')
+                  .append(c.getString(1)).append('|')
+                  .append(c.getString(2)).append('|')
+                  .append(c.getInt(3)).append('|')
+                  .append(c.getInt(4)).append('|')
+                  .append(c.getInt(5)).append('|')
+                  .append(c.getString(6)).append('\n');
             }
         } finally {
             c.close();
@@ -667,6 +767,76 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
         }
     }
 
+    public PlansSyncResult syncPlans(String epoch, String reason, JSONArray items) throws Exception {
+        String now = nowIso();
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            String prevHash = getMeta(db, "plans_hash", "");
+            boolean wasReady = "1".equals(getMeta(db, "plans_ready", "0"));
+
+            db.delete("planned_sessions", null, null);
+            int total = 0;
+            Set<String> modules = new HashSet<>();
+            JSONArray inlineItems = new JSONArray();
+            if (items != null) {
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    String planItemId = safeStr(item, "planItemId");
+                    String moduleId = safeStr(item, "moduleId");
+                    String scheduledDate = safeStr(item, "scheduledDate");
+                    int day = item.optInt("day", 0);
+                    if (planItemId.isEmpty() || moduleId.isEmpty() || scheduledDate.isEmpty() || day <= 0) {
+                        continue;
+                    }
+                    ContentValues cv = plannedToValues(item, epoch, now);
+                    db.insertWithOnConflict("planned_sessions", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                    total++;
+                    modules.add(moduleId);
+                    if (inlineItems.length() < MAX_INLINE_PLAN_ITEMS) {
+                        inlineItems.put(item);
+                    }
+                }
+            }
+
+            String newHash = recomputePlansHash(db);
+            boolean changed = !wasReady || !newHash.equals(prevHash);
+
+            if (changed) {
+                // Supersede older pending PLANS_UPDATED events so Luma always gets the latest full schedule.
+                ContentValues sup = new ContentValues();
+                sup.put("state", "SUPERSEDED");
+                sup.put("last_error", "superseded_by_newer_plans");
+                db.update("outbox_events", sup, "state = ? AND event_type = ?",
+                        new String[]{"PENDING", LumaSyncContract.EVENT_PLANS_UPDATED});
+
+                JSONObject payload = new JSONObject();
+                payload.put("plansSchemaVersion", LumaSyncContract.PLANS_SCHEMA_VERSION);
+                payload.put("reason", reason == null ? "plan-updated" : reason);
+                payload.put("plannedCount", total);
+                payload.put("moduleCount", modules.size());
+                payload.put("plansHash", newHash);
+                payload.put("updatedAt", now);
+                payload.put("truncated", total > MAX_INLINE_PLAN_ITEMS);
+                payload.put("items", total <= MAX_INLINE_PLAN_ITEMS ? inlineItems : new JSONArray());
+                enqueueEventInternal(db, "PLANS:" + epoch + ":" + newHash + ":" + now, epoch,
+                        LumaSyncContract.EVENT_PLANS_UPDATED, 0L, 0,
+                        payload.toString(), now, UUID.randomUUID().toString());
+            }
+
+            putMeta(db, "plans_hash", newHash);
+            putMeta(db, "plans_ready", "1");
+            putMeta(db, "plans_updated_at", now);
+            db.setTransactionSuccessful();
+            return new PlansSyncResult(changed, total, modules.size(), newHash);
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     public List<OutboxEvent> fetchPendingEvents(int limit) {
         List<OutboxEvent> out = new ArrayList<>();
         SQLiteDatabase db = getReadableDatabase();
@@ -742,6 +912,21 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
         }
     }
 
+    public void markEventDeferred(long seq, String error) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put("state", "DEFERRED");
+            cv.put("last_error", error == null ? "" : error);
+            db.update("outbox_events", cv, "seq = ?", new String[]{String.valueOf(seq)});
+            putMeta(db, "last_error", error == null ? "" : error);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     public void enqueueSnapshotReadySignal(String reason) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
@@ -785,16 +970,20 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
         MatrixCursor mc = new MatrixCursor(new String[]{
             "schema_version", "source_app", "ready", "source_epoch",
             "latest_seq", "active_count", "total_records",
-            "pending_outbox_count", "snapshot_hash", "updated_at"
+            "pending_outbox_count", "snapshot_hash", "updated_at",
+            "plans_schema_version", "planned_count", "plans_hash", "plans_updated_at"
         });
         int ready = "1".equals(getMeta(db, "mirror_ready", "0")) ? 1 : 0;
         String epoch = getMeta(db, "source_epoch", "");
         String hash = getMeta(db, "snapshot_hash", "");
         String updatedAt = getMeta(db, "updated_at", "");
+        String plansHash = getMeta(db, "plans_hash", "");
+        String plansUpdatedAt = getMeta(db, "plans_updated_at", "");
         long latestSeq = scalarLong(db, "SELECT COALESCE(MAX(seq), 0) FROM outbox_events", null);
         long activeCount = scalarLong(db, "SELECT COUNT(*) FROM session_records WHERE is_active = 1", null);
         long totalRecords = scalarLong(db, "SELECT COUNT(*) FROM session_records", null);
         long pendingCount = scalarLong(db, "SELECT COUNT(*) FROM outbox_events WHERE state = ?", new String[]{"PENDING"});
+        long plannedCount = scalarLong(db, "SELECT COUNT(*) FROM planned_sessions", null);
         mc.addRow(new Object[]{
             LumaSyncContract.SCHEMA_VERSION,
             LumaSyncContract.BYTEWISE_PACKAGE,
@@ -805,7 +994,11 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
             totalRecords,
             pendingCount,
             hash,
-            updatedAt
+            updatedAt,
+            LumaSyncContract.PLANS_SCHEMA_VERSION,
+            plannedCount,
+            plansHash,
+            plansUpdatedAt
         });
         return mc;
     }
@@ -846,6 +1039,44 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
         );
     }
 
+    public Cursor queryPlansCursor(String exactDate, String fromDate, String toDate, String moduleId) {
+        SQLiteDatabase db = getReadableDatabase();
+        StringBuilder where = new StringBuilder();
+        List<String> args = new ArrayList<>();
+        if (exactDate != null && !exactDate.isEmpty()) {
+            where.append("scheduled_date = ?");
+            args.add(exactDate);
+        } else {
+            if (fromDate != null && !fromDate.isEmpty()) {
+                where.append("scheduled_date >= ?");
+                args.add(fromDate);
+            }
+            if (toDate != null && !toDate.isEmpty()) {
+                if (where.length() > 0) { where.append(" AND "); }
+                where.append("scheduled_date <= ?");
+                args.add(toDate);
+            }
+        }
+        if (moduleId != null && !moduleId.isEmpty()) {
+            if (where.length() > 0) { where.append(" AND "); }
+            where.append("module_id = ?");
+            args.add(moduleId);
+        }
+        String selection = where.length() > 0 ? where.toString() : null;
+        String[] selectionArgs = args.isEmpty() ? null : args.toArray(new String[0]);
+        return db.query(
+            "planned_sessions",
+            new String[]{
+                "plan_item_id", "module_id", "module_name", "scheduled_date",
+                "day", "session_id", "topic_id", "topic_name", "title", "phase",
+                "estimated_time", "day_focus", "order_in_day", "sessions_in_day",
+                "plan_reason", "plan_updated_at", "source_epoch", "updated_at"
+            },
+            selection, selectionArgs, null, null,
+            "scheduled_date ASC, module_id ASC, order_in_day ASC, day ASC"
+        );
+    }
+
     public JSONObject getStatusJson() {
         JSONObject out = new JSONObject();
         SQLiteDatabase db = getReadableDatabase();
@@ -853,11 +1084,14 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
             out.put("ready", "1".equals(getMeta(db, "mirror_ready", "0")));
             out.put("sourceEpoch", getMeta(db, "source_epoch", ""));
             out.put("snapshotHash", getMeta(db, "snapshot_hash", ""));
+            out.put("plansHash", getMeta(db, "plans_hash", ""));
+            out.put("plansUpdatedAt", getMeta(db, "plans_updated_at", ""));
             out.put("lastAckedSeq", Long.parseLong(getMeta(db, "last_acked_seq", "0")));
             out.put("lastSyncAt", getMeta(db, "last_sync_at", ""));
             out.put("lastError", getMeta(db, "last_error", ""));
             out.put("activeCount", scalarLong(db, "SELECT COUNT(*) FROM session_records WHERE is_active = 1", null));
             out.put("totalRecords", scalarLong(db, "SELECT COUNT(*) FROM session_records", null));
+            out.put("plannedCount", scalarLong(db, "SELECT COUNT(*) FROM planned_sessions", null));
             out.put("pendingCount", scalarLong(db, "SELECT COUNT(*) FROM outbox_events WHERE state = ?", new String[]{"PENDING"}));
         } catch (Exception ignored) {}
         return out;
@@ -995,6 +1229,12 @@ public final class LumaSyncDispatcher {
                         break;
                     } else {
                         String reason = resp.getString(LumaSyncContract.KEY_REASON, status.isEmpty() ? "unknown_status" : status);
+                        if (LumaSyncContract.EVENT_PLANS_UPDATED.equals(ev.eventType)) {
+                            // Peer may be an older Luma version that does not yet support PLANS_UPDATED.
+                            // Never stall SESSION_COMPLETED / SESSION_REOPENED behind it; Luma can always pull /plans.
+                            db.markEventDeferred(ev.seq, "rejected:" + reason);
+                            continue;
+                        }
                         handleFailure(appCtx, db, ev, "rejected:" + reason);
                         break;
                     }
@@ -1154,6 +1394,42 @@ public class LumaSyncPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void syncPlans(final PluginCall call) {
+        final Context ctx = getContext().getApplicationContext();
+        final String epoch = call.getString("epoch", "");
+        final String reason = call.getString("reason", "plan-updated");
+        final JSArray itemsArr = call.getArray("items");
+        if (epoch == null || epoch.isEmpty()) {
+            JSObject err = new JSObject();
+            err.put("ok", false);
+            err.put("error", "missing_epoch");
+            call.resolve(err);
+            return;
+        }
+        final String rawJson = itemsArr == null ? "[]" : itemsArr.toString();
+        LumaSyncDispatcher.execute(new Runnable() {
+            @Override
+            public void run() {
+                JSObject out = new JSObject();
+                try {
+                    LumaSyncDbHelper db = LumaSyncDbHelper.getInstance(ctx);
+                    LumaSyncDbHelper.PlansSyncResult res = db.syncPlans(epoch, reason, new JSONArray(rawJson));
+                    LumaSyncDispatcher.flushAsync(ctx, true);
+                    out.put("ok", true);
+                    out.put("changed", res.changed);
+                    out.put("plannedCount", res.plannedCount);
+                    out.put("moduleCount", res.moduleCount);
+                    out.put("plansHash", res.plansHash);
+                } catch (Exception ex) {
+                    out.put("ok", false);
+                    out.put("error", ex.getClass().getSimpleName());
+                }
+                call.resolve(out);
+            }
+        });
+    }
+
+    @PluginMethod
     public void flushPending(final PluginCall call) {
         final Context ctx = getContext().getApplicationContext();
         final Boolean forceVal = call.getBoolean("force", true);
@@ -1208,12 +1484,14 @@ public class BytewiseSyncProvider extends ContentProvider {
     private static final int CODE_META = 1;
     private static final int CODE_EVENTS = 2;
     private static final int CODE_SNAPSHOT = 3;
+    private static final int CODE_PLANS = 4;
 
     private static final UriMatcher MATCHER = new UriMatcher(UriMatcher.NO_MATCH);
     static {
         MATCHER.addURI(LumaSyncContract.BYTEWISE_AUTHORITY, LumaSyncContract.PATH_META, CODE_META);
         MATCHER.addURI(LumaSyncContract.BYTEWISE_AUTHORITY, LumaSyncContract.PATH_EVENTS, CODE_EVENTS);
         MATCHER.addURI(LumaSyncContract.BYTEWISE_AUTHORITY, LumaSyncContract.PATH_SNAPSHOT, CODE_SNAPSHOT);
+        MATCHER.addURI(LumaSyncContract.BYTEWISE_AUTHORITY, LumaSyncContract.PATH_PLANS, CODE_PLANS);
     }
 
     @Override
@@ -1238,6 +1516,13 @@ public class BytewiseSyncProvider extends ContentProvider {
             }
             case CODE_SNAPSHOT:
                 return db.querySnapshotCursor();
+            case CODE_PLANS: {
+                String date = uri.getQueryParameter("date");
+                String fromDate = uri.getQueryParameter("fromDate");
+                String toDate = uri.getQueryParameter("toDate");
+                String moduleId = uri.getQueryParameter("moduleId");
+                return db.queryPlansCursor(date, fromDate, toDate, moduleId);
+            }
             default:
                 throw new IllegalArgumentException("Unsupported URI: " + uri);
         }
@@ -1254,6 +1539,8 @@ public class BytewiseSyncProvider extends ContentProvider {
                 return "vnd.android.cursor.dir/vnd." + LumaSyncContract.BYTEWISE_AUTHORITY + ".events";
             case CODE_SNAPSHOT:
                 return "vnd.android.cursor.dir/vnd." + LumaSyncContract.BYTEWISE_AUTHORITY + ".snapshot";
+            case CODE_PLANS:
+                return "vnd.android.cursor.dir/vnd." + LumaSyncContract.BYTEWISE_AUTHORITY + ".plans";
             default:
                 throw new IllegalArgumentException("Unsupported URI: " + uri);
         }

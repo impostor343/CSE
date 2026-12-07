@@ -1,4 +1,4 @@
-/* Plan with ChatGPT screen (#planner). Uses the app's existing colour variables. */
+/* Date-wise Planner (#planner and #plans). Uses the app's existing colour variables. */
 .cur .pl-back { display: inline-block; margin: 0 0 6px; color: var(--accent-strong); text-decoration: none; font-size: .9375rem; min-height: 40px; line-height: 40px; }
 .cur .pl-entry { width: 100%; margin: 4px 0 8px; min-height: 46px; text-decoration: none; box-sizing: border-box; }
 .cur .pl-steps { margin: 0 0 8px; padding-left: 22px; color: var(--muted); font-size: .9375rem; line-height: 1.6; }
@@ -16,19 +16,66 @@
 .cur .pl-count { margin: 6px 0; font-weight: 600; }
 .cur .pl-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 8px; }
 .cur .pl-chip { min-height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--ink); font: inherit; font-size: .875rem; cursor: pointer; }
-.cur .pl-list { max-height: 55vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; }
+.cur .pl-list { max-height: 50vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; }
 .cur .pl-row { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; opacity: .6; }
 .cur .pl-row:last-child { border-bottom: 0; }
 .cur .pl-row.is-on { opacity: 1; background: var(--tint); }
 .cur .pl-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.cur .pl-stepper { display: flex; align-items: center; justify-content: center; gap: 22px; margin: 10px 0; }
-.cur .pl-per { display: flex; flex-direction: column; align-items: center; min-width: 70px; }
-.cur .pl-num { font-size: 2.25rem; line-height: 1; }
-.cur .pl-per small { color: var(--muted); }
 .cur .pl-date { display: block; margin: 10px 0; }
-.cur .pl-date .sel { margin-top: 4px; }
-.cur .pl-day { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cur .pl-date .sel, .cur .pl-input { margin-top: 4px; width: 100%; box-sizing: border-box; }
+.cur .pl-input { min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--ink); font: inherit; font-size: .9375rem; }
+.cur .pl-size-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 10px; }
+.cur .pl-size { margin: 0; padding: 6px 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); color: var(--muted); }
+.cur .pl-size.is-ok { border-color: var(--accent); color: var(--accent-strong); background: var(--tint); }
+.cur .pl-size.is-warn { border-color: var(--orange); color: var(--orange); }
+.cur .pl-size.is-bad { border-color: #C93B3B; color: #C93B3B; font-weight: 600; }
+.cur .pl-file-btn { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+
+/* Date-wise schedule builder */
+.cur .pl-sched-summary { margin: 8px 0 6px; font-weight: 600; }
+.cur .pl-dist { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.cur .pl-dist-pill { font-size: .78rem; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); }
+.cur .pl-sched-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 8px 0 12px; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); }
+.cur .pl-shift-label { display: flex; flex-direction: column; gap: 3px; flex: 1 1 150px; min-width: 140px; }
+.cur .pl-split-group { display: flex; align-items: center; gap: 6px; }
+.cur .pl-split-sel { min-height: 40px; width: auto; }
+.cur .pl-day-list { display: flex; flex-direction: column; gap: 10px; margin: 10px 0 14px; }
+.cur .pl-day-card { border: 1px solid var(--line); border-radius: 14px; background: var(--bg); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.cur .pl-day-card.is-today { border-color: var(--accent-strong); box-shadow: 0 0 0 1px var(--accent); }
+.cur .pl-day-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.cur .pl-day-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cur .pl-day-badge { font-size: .75rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--tint); color: var(--accent-strong); }
+.cur .pl-day-controls { display: flex; align-items: center; gap: 6px; }
+.cur .pl-card-date { min-height: 38px; padding: 4px 8px; font-size: .85rem; width: auto; }
+.cur .pl-focus-in { width: 100%; box-sizing: border-box; min-height: 38px; padding: 6px 10px; border: 1px dashed var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; font-size: .875rem; }
+.cur .pl-day-sessions { display: flex; flex-direction: column; gap: 6px; }
+.cur .pl-empty-day { margin: 4px 0; }
+.cur .pl-sess-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); }
+.cur .pl-sess-item.is-done { opacity: .75; background: var(--tint); }
+.cur .pl-sess-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.cur .pl-sess-info strong { font-size: .9rem; line-height: 1.3; }
+.cur .pl-sess-acts { display: flex; align-items: center; gap: 4px; flex: none; }
+.cur .pl-mini-btn { min-width: 36px; min-height: 36px; padding: 0; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.cur .pl-mini-btn:disabled { opacity: .35; cursor: default; }
+.cur .pl-mini-btn.danger { color: #C93B3B; }
+.cur .pl-add-sel { width: 100%; min-height: 40px; font-size: .875rem; }
+
+/* Unassigned tray */
+.cur .pl-unass-box { margin: 10px 0 14px; padding: 12px; border: 1px dashed var(--orange); border-radius: 14px; background: var(--bg); }
+.cur .pl-unass-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.cur .pl-unass-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cur .pl-unass-chip { font-size: .8rem; padding: 4px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); }
+
+/* Saved plans & Today's planned lectures */
+.cur .pl-day { display: flex; flex-direction: column; gap: 3px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cur .pl-day.is-today { background: var(--tint); padding: 8px 10px; border-radius: 10px; margin: 4px 0; }
+.cur .pl-day-link { color: var(--ink); text-decoration: none; padding: 2px 0; }
+.cur .pl-day-link.is-done { color: var(--accent-strong); }
 .cur .pl-next { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; margin: 6px 0; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; background: var(--bg); }
+.cur .pl-next.is-done { border-color: var(--accent); background: var(--tint); }
+.cur .pl-up-row { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cur .pl-up-row:last-child { border-bottom: 0; }
+.cur .pl-card-reason { margin-top: 10px; }
 
 /* six tabs in the bottom bar (Plans sits next to Calendar) */
 .tabbar { grid-template-columns: repeat(6, minmax(0, 1fr)); }

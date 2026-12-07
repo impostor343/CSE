@@ -21,9 +21,11 @@ Bytewise calls Luma's exported `ContentProvider`:
   - `sourceEpoch` (`String`): UUID rotated on backup restore
   - `eventId` (`String`): UUID v4 (idempotency key)
   - `seq` (`long`): monotonic sequence number
-  - `eventType` (`String`): `"SESSION_COMPLETED"` | `"SESSION_REOPENED"` | `"SNAPSHOT_RESET"` | `"SNAPSHOT_READY"`
+  - `eventType` (`String`): `"SESSION_COMPLETED"` | `"SESSION_REOPENED"` | `"SNAPSHOT_RESET"` | `"SNAPSHOT_READY"` | `"PLANS_UPDATED"`
   - `createdAt` (`String`): UTC ISO-8601
-  - `payloadJson` (`String`): JSON record preserving permanent `completionId`, `day`, `sessionId`, `moduleId`, `moduleName`, `topicId`, `topicName`, `title`, `phase`, `completedAt`, `localDate`, `localTime`, `reopenedAt`, `isActive`
+  - `payloadJson` (`String`):
+    - For completion events: JSON record preserving permanent `completionId`, `day`, `sessionId`, `moduleId`, `moduleName`, `topicId`, `topicName`, `title`, `phase`, `completedAt`, `localDate`, `localTime`, `reopenedAt`, `isActive`
+    - For `PLANS_UPDATED`: JSON object `{ plansSchemaVersion: 1, reason, plannedCount, moduleCount, plansHash, updatedAt, truncated, items: [...] }`. When `truncated` is `false` (<= 250 items), `items` contains the complete canonical planned lecture list directly; when `truncated` is `true`, Luma should pull `/plans`.
 - **Expected ACK Bundle returned by Luma**:
   - `status`: `"ACK"` | `"ACK_DUPLICATE"` | `"NEED_FULL_SYNC"` | `"REJECTED"`
   - `appliedSeq` (`long`, optional)
@@ -31,9 +33,10 @@ Bytewise calls Luma's exported `ContentProvider`:
 
 ### 3. Read-Only Pull & Full-History Recovery (Luma -> Bytewise)
 Bytewise serves a strictly read-only `ContentProvider` (`BytewiseSyncProvider`, authority `io.github.impostor343.cseroadmap.lumasync`, protected by `BYTEWISE_SYNC_READ`):
-- `content://io.github.impostor343.cseroadmap.lumasync/meta` — `schema_version`, `source_app`, `ready`, `source_epoch`, `latest_seq`, `active_count`, `total_records`, `pending_outbox_count`, `snapshot_hash`, `updated_at`
+- `content://io.github.impostor343.cseroadmap.lumasync/meta` — `schema_version`, `source_app`, `ready`, `source_epoch`, `latest_seq`, `active_count`, `total_records`, `pending_outbox_count`, `snapshot_hash`, `updated_at`, `plans_schema_version`, `planned_count`, `plans_hash`, `plans_updated_at`
 - `content://io.github.impostor343.cseroadmap.lumasync/events?sinceSeq=0&epoch=<UUID>&limit=500` — incremental delta events ordered by `seq ASC`
 - `content://io.github.impostor343.cseroadmap.lumasync/snapshot` — complete canonical completion history (active + reopened) ordered by `completion_id ASC`
+- `content://io.github.impostor343.cseroadmap.lumasync/plans` — complete canonical date-wise planned lectures ordered by `scheduled_date ASC, module_id ASC, order_in_day ASC, day ASC`. Supports optional query parameters: `date=YYYY-MM-DD`, `fromDate=YYYY-MM-DD`, `toDate=YYYY-MM-DD`, `moduleId=M01`. Columns: `plan_item_id`, `module_id`, `module_name`, `scheduled_date`, `day`, `session_id`, `topic_id`, `topic_name`, `title`, `phase`, `estimated_time`, `day_focus`, `order_in_day`, `sessions_in_day`, `plan_reason`, `plan_updated_at`, `source_epoch`, `updated_at`.
 
 All write methods (`insert`, `bulkInsert`, `update`, `delete`) throw `UnsupportedOperationException`.
 

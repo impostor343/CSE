@@ -1,4 +1,5 @@
 // Offline local synchronization coordinator (Bytewise -> Luma).
+// Syncs both permanent session completions AND date-wise planned lectures.
 // Active only inside the native Android Capacitor app; strict no-op in browsers.
 // Bytewise remains the sole owner of IndexedDB progress; sync errors never affect Bytewise.
 (function () {
@@ -8,6 +9,8 @@
   var EPOCH_KEY = 'lumaSyncEpoch';
   var RESET_KEY = 'lumaNeedsFullSync';
   var MIGRATED_KEY = 'lumaHistoryMigratedAt';
+  var PLAN_PREFIX = 'plan:';
+  var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
   var cachedEpoch = null;
   var bootDone = false;
 
@@ -58,6 +61,28 @@
     });
   }
 
+  function isValidDateKey(s) {
+    if (typeof s !== 'string' || !ISO_DATE_RE.test(s)) { return false; }
+    var p = s.split('-'), y = +p[0], mo = +p[1], d = +p[2];
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) { return false; }
+    var dt = new Date(y, mo - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+  }
+
+  function shiftDate(key, offset) {
+    if (window.U && typeof U.keyShift === 'function') { return U.keyShift(key, offset); }
+    var p = key.split('-');
+    var dt = new Date(+p[0], +p[1] - 1, +p[2] + offset);
+    var mm = dt.getMonth() + 1, dd = dt.getDate();
+    return dt.getFullYear() + '-' + (mm < 10 ? '0' + mm : mm) + '-' + (dd < 10 ? '0' + dd : dd);
+  }
+
+  function todayKey() {
+    if (window.U && typeof U.todayKey === 'function') { return U.todayKey(); }
+    var dt = new Date(), mm = dt.getMonth() + 1, dd = dt.getDate();
+    return dt.getFullYear() + '-' + (mm < 10 ? '0' + mm : mm) + '-' + (dd < 10 ? '0' + dd : dd);
+  }
+
   // Enrich a Bytewise completion record with permanent curriculum identifiers while preserving permanent completion id.
   function enrichRecord(rec) {
     if (!rec || typeof rec.day !== 'number') { return null; }
@@ -83,6 +108,103 @@
       reopenedAt: rec.reopenedAt ? String(rec.reopenedAt) : null,
       isActive: !rec.reopenedAt
     };
+  }
+
+  // Normalize a saved plan record (v2 schedule OR legacy v1 flat days + perDay) into date-wise entries.
+  function normalizePlanSchedule(rec, mod) {
+    if (!rec) { return []; }
+    var minD = mod ? mod.startDay : 1;
+    var maxD = mod ? mod.endDay : ((C && C.total) || 9999);
+    var seen = {}, byDate = {}, order = [];
+    if (Array.isArray(rec.schedule) && rec.schedule.length) {
+      rec.schedule.forEach(function (entry) {
+        if (!entry || !isValidDateKey(entry.date)) { return; }
+        var list = Array.isArray(entry.sessions) ? entry.sessions : [];
+        var clean = [];
+        list.forEach(function (raw) {
+          var d = parseInt(raw, 10);
+          if (d >= minD && d <= maxD && !seen[d]) { seen[d] = true; clean.push(d); }
+        });
+        if (!clean.length) { return; }
+        if (!byDate[entry.date]) {
+          byDate[entry.date] = { date: entry.date, sessions: [], focus: '' };
+          order.push(entry.date);
+        }
+        clean.forEach(function (d) { byDate[entry.date].sessions.push(d); });
+        if (entry.focus && !byDate[entry.date].focus) {
+          byDate[entry.date].focus = String(entry.focus).trim().slice(0, 120);
+        }
+      });
+      return order.sort().map(function (dk) { return byDate[dk]; });
+    }
+    if (Array.isArray(rec.days) && rec.days.length) {
+      var start = isValidDateKey(rec.startDate) ? rec.startDate : todayKey();
+      var per = Math.max(1, parseInt(rec.perDay, 10) || 2);
+      var cleanDays = rec.days.map(function (x) { return parseInt(x, 10); })
+        .filter(function (d) { if (d >= minD && d <= maxD && !seen[d]) { seen[d] = true; return true; } return false; });
+      var out = [];
+      for (var i = 0; i < cleanDays.length; i += per) {
+        out.push({ date: shiftDate(start, out.length), sessions: cleanDays.slice(i, i + per), focus: '' });
+      }
+      return out;
+    }
+    return [];
+  }
+
+  // Convert all saved Bytewise module plans into canonical planned lecture rows for Luma.
+  function buildPlannedItemsFromMeta(metaRows) {
+    var items = [];
+    var seenIds = {};
+    (metaRows || []).forEach(function (rec) {
+      if (!rec || typeof rec.key !== 'string' || rec.key.indexOf(PLAN_PREFIX) !== 0 || !rec.moduleId) { return; }
+      var mod = C && typeof C.module === 'function' ? C.module(rec.moduleId) : null;
+      var sched = normalizePlanSchedule(rec, mod);
+      var planUpdatedAt = String(rec.updatedAt || rec.savedAt || '');
+      var planReason = String(rec.reason || '').slice(0, 600);
+      sched.forEach(function (entry) {
+        var totalInDay = entry.sessions.length;
+        entry.sessions.forEach(function (dayNum, idx) {
+          var s = C && typeof C.session === 'function' ? C.session(dayNum) : null;
+          var top = s && s.topicId && C && typeof C.topic === 'function' ? C.topic(s.topicId) : null;
+          var modId = String(rec.moduleId);
+          var planItemId = modId + ':' + entry.date + ':' + dayNum;
+          if (seenIds[planItemId]) { return; }
+          seenIds[planItemId] = true;
+          items.push({
+            planItemId: planItemId,
+            moduleId: modId,
+            moduleName: (mod && mod.name) || (s && s.module) || modId,
+            scheduledDate: entry.date,
+            day: Number(dayNum),
+            sessionId: s && s.id ? String(s.id) : ('D' + String(dayNum).padStart(4, '0')),
+            topicId: s && s.topicId ? String(s.topicId) : '',
+            topicName: (top && top.name) || (s && s.topic) || '',
+            title: (s && s.title) || ('Day ' + dayNum),
+            phase: (s && s.phase) || (mod && mod.phase) || '',
+            estimatedTime: (s && s.time) ? String(s.time) : '',
+            dayFocus: entry.focus || '',
+            orderInDay: idx,
+            sessionsInDay: totalInDay,
+            planReason: planReason,
+            planUpdatedAt: planUpdatedAt
+          });
+        });
+      });
+    });
+    items.sort(function (a, b) {
+      if (a.scheduledDate !== b.scheduledDate) { return a.scheduledDate < b.scheduledDate ? -1 : 1; }
+      if (a.moduleId !== b.moduleId) { return a.moduleId < b.moduleId ? -1 : 1; }
+      return a.orderInDay - b.orderInDay;
+    });
+    return items;
+  }
+
+  function getPlannedLectures() {
+    if (!S || typeof S.all !== 'function') { return Promise.resolve([]); }
+    var waitReady = C && C.ready ? C.ready : Promise.resolve();
+    return waitReady.then(function () { return S.all('meta'); })
+      .then(buildPlannedItemsFromMeta)
+      .catch(function () { return []; });
   }
 
   function safeCall(method, payload) {
@@ -124,6 +246,22 @@
     }).catch(function () { return null; });
   }
 
+  function syncPlans(reason) {
+    if (!isNative()) { return Promise.resolve(null); }
+    if (!S || typeof S.all !== 'function') { return Promise.resolve(null); }
+    var waitReady = C && C.ready ? C.ready : Promise.resolve();
+    return Promise.all([waitReady, ensureEpoch(), S.all('meta').catch(function () { return []; })])
+      .then(function (all) {
+        var epoch = all[1];
+        var items = buildPlannedItemsFromMeta(all[2]);
+        return safeCall('syncPlans', {
+          epoch: epoch,
+          reason: String(reason || 'plan-updated'),
+          items: items
+        });
+      }).catch(function () { return null; });
+  }
+
   function syncFullHistory(reason, forceReset) {
     if (!isNative()) { return Promise.resolve(null); }
     if (!C || !A || typeof A.allCompletions !== 'function') { return Promise.resolve(null); }
@@ -149,6 +287,7 @@
           var tasks = [];
           if (needsReset) { tasks.push(S.del('meta', RESET_KEY).catch(function () {})); }
           if (!migratedRow) { tasks.push(S.put('meta', { key: MIGRATED_KEY, value: new Date().toISOString() }).catch(function () {})); }
+          tasks.push(syncPlans(effectiveReason).catch(function () { return null; }));
           return Promise.all(tasks).then(function () { return res; });
         });
       }).catch(function () { return null; });
@@ -192,6 +331,8 @@
     isNative: isNative,
     onCompleted: onCompleted,
     onReopened: onReopened,
+    syncPlans: syncPlans,
+    getPlannedLectures: getPlannedLectures,
     syncFullHistory: syncFullHistory,
     markRestored: markRestored,
     flush: flush,
