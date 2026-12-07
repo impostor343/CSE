@@ -1,44 +1,71 @@
-# Bytewise -> Luma Offline Local Synchronization
+# Bytewise <-> Luma Offline Two-Way Local Synchronization (v2)
 
-Bytewise (`io.github.impostor343.cseroadmap`) remains the sole owner of all learning progress (1,179 sessions, 42 modules, 344 topics, IndexedDB `java-roadmap` v6). Luma (`io.github.impostor343.luma`) receives read-only copies completely offline via local Android IPC.
+Bytewise (`io.github.impostor343.cseroadmap`) remains the canonical curriculum store (1,179 sessions, 42 modules, 344 topics, IndexedDB `java-roadmap` v6) and now supports full **two-way offline v2 IPC** with Luma (`io.github.impostor343.luma`) while remaining **100% backward compatible** with all v1 endpoints (`/meta`, `/events`, `/snapshot`, `/plans`, and `ingestEvent`).
 
 ---
 
-## IPC Contract (For Future Luma Implementation)
+## IPC Contract (v1 + Two-Way v2)
 
-### 1. Permissions & Package Visibility
-- **Bytewise declares**: `io.github.impostor343.cseroadmap.permission.BYTEWISE_SYNC_READ` (`android:protectionLevel="signature"`).
-- **Luma must declare**: `io.github.impostor343.luma.permission.LUMA_SYNC_INGEST` (`android:protectionLevel="signature"`), and request `<uses-permission android:name="io.github.impostor343.cseroadmap.permission.BYTEWISE_SYNC_READ" />`.
-- **Both apps must be signed with the exact same keystore** (shared debug keystore for debug builds, shared release keystore for release builds). Both sides verify `Binder.getCallingUid()`, package name, `PackageManager.SIGNATURE_MATCH`, and SHA-256 certificate equality.
+### 1. Permissions & Mutual Signature Security
+- **Bytewise declares**: `io.github.impostor343.cseroadmap.permission.BYTEWISE_SYNC_READ` (`android:protectionLevel="signature"`) and requests `<uses-permission android:name="io.github.impostor343.luma.permission.LUMA_SYNC_INGEST" />`.
+- **Luma declares**: `io.github.impostor343.luma.permission.LUMA_SYNC_INGEST` (`android:protectionLevel="signature"`) and requests `<uses-permission android:name="io.github.impostor343.cseroadmap.permission.BYTEWISE_SYNC_READ" />`.
+- **Both apps must be signed with the exact same keystore** (shared debug keystore for debug builds, shared release keystore for release builds). Every IPC call enforces `Binder.getCallingUid()`, strict peer package verification, `PackageManager.SIGNATURE_MATCH`, and SHA-256 signing certificate equality.
 
-### 2. Immediate Event Push (Bytewise -> Luma)
+### 2. Immediate Outbound Push (Bytewise -> Luma)
 Bytewise calls Luma's exported `ContentProvider`:
 - **Authority**: `io.github.impostor343.luma.bytewiseingest`
 - **Method**: `ingestEvent` via `ContentResolver.call(uri, "ingestEvent", null, extras)`
 - **Extras Bundle**:
-  - `schemaVersion` (`int`): `1`
+  - `schemaVersion` (`int`): `1` for v1 events (`SESSION_COMPLETED`, `SESSION_REOPENED`, `SNAPSHOT_RESET`, `SNAPSHOT_READY`, `PLANS_UPDATED`); `2` for v2 review/note events (`SESSION_REVIEW_UPDATED`, `SESSION_NOTE_UPDATED`).
   - `sourceApp` (`String`): `"io.github.impostor343.cseroadmap"`
   - `sourceEpoch` (`String`): UUID rotated on backup restore
   - `eventId` (`String`): UUID v4 (idempotency key)
   - `seq` (`long`): monotonic sequence number
-  - `eventType` (`String`): `"SESSION_COMPLETED"` | `"SESSION_REOPENED"` | `"SNAPSHOT_RESET"` | `"SNAPSHOT_READY"` | `"PLANS_UPDATED"`
+  - `eventType` (`String`): `"SESSION_COMPLETED"` | `"SESSION_REOPENED"` | `"SNAPSHOT_RESET"` | `"SNAPSHOT_READY"` | `"PLANS_UPDATED"` | `"SESSION_REVIEW_UPDATED"` | `"SESSION_NOTE_UPDATED"`
   - `createdAt` (`String`): UTC ISO-8601
   - `payloadJson` (`String`):
-    - For completion events: JSON record preserving permanent `completionId`, `day`, `sessionId`, `moduleId`, `moduleName`, `topicId`, `topicName`, `title`, `phase`, `completedAt`, `localDate`, `localTime`, `reopenedAt`, `isActive`
-    - For `PLANS_UPDATED`: JSON object `{ plansSchemaVersion: 1, reason, plannedCount, moduleCount, plansHash, updatedAt, truncated, items: [...] }`. When `truncated` is `false` (<= 250 items), `items` contains the complete canonical planned lecture list directly; when `truncated` is `true`, Luma should pull `/plans`.
+    - Completion events: permanent `completionId`, `day`, `sessionId`, `moduleId`, `moduleName`, `topicId`, `topicName`, `title`, `phase`, `completedAt`, `localDate`, `localTime`, `reopenedAt`, `isActive`
+    - `PLANS_UPDATED`: `{ plansSchemaVersion: 1, reason, plannedCount, moduleCount, plansHash, updatedAt, truncated, items: [...] }`
+    - `SESSION_REVIEW_UPDATED` / `SESSION_NOTE_UPDATED`: `{ reviewId, day, sessionId, planItemId, title, dateIso, rating, understandingRating, difficulty, writtenReview, keyTakeaways, whatWasLearned, needsRevision, personalNotes, goodThings, badThings, tagsCsv, updatedAt }`
 - **Expected ACK Bundle returned by Luma**:
   - `status`: `"ACK"` | `"ACK_DUPLICATE"` | `"NEED_FULL_SYNC"` | `"REJECTED"`
-  - `appliedSeq` (`long`, optional)
-  - `reason` (`String`, optional)
+  - `appliedSeq` (`long`, optional), `reason` (`String`, optional)
 
-### 3. Read-Only Pull & Full-History Recovery (Luma -> Bytewise)
-Bytewise serves a strictly read-only `ContentProvider` (`BytewiseSyncProvider`, authority `io.github.impostor343.cseroadmap.lumasync`, protected by `BYTEWISE_SYNC_READ`):
-- `content://io.github.impostor343.cseroadmap.lumasync/meta` — `schema_version`, `source_app`, `ready`, `source_epoch`, `latest_seq`, `active_count`, `total_records`, `pending_outbox_count`, `snapshot_hash`, `updated_at`, `plans_schema_version`, `planned_count`, `plans_hash`, `plans_updated_at`
-- `content://io.github.impostor343.cseroadmap.lumasync/events?sinceSeq=0&epoch=<UUID>&limit=500` — incremental delta events ordered by `seq ASC`
-- `content://io.github.impostor343.cseroadmap.lumasync/snapshot` — complete canonical completion history (active + reopened) ordered by `completion_id ASC`
-- `content://io.github.impostor343.cseroadmap.lumasync/plans` — complete canonical date-wise planned lectures ordered by `scheduled_date ASC, module_id ASC, order_in_day ASC, day ASC`. Supports optional query parameters: `date=YYYY-MM-DD`, `fromDate=YYYY-MM-DD`, `toDate=YYYY-MM-DD`, `moduleId=M01`. Columns: `plan_item_id`, `module_id`, `module_name`, `scheduled_date`, `day`, `session_id`, `topic_id`, `topic_name`, `title`, `phase`, `estimated_time`, `day_focus`, `order_in_day`, `sessions_in_day`, `plan_reason`, `plan_updated_at`, `source_epoch`, `updated_at`.
+### 3. Immediate Inbound Push (Luma -> Bytewise v2)
+Luma calls Bytewise's `BytewiseSyncProvider` (`io.github.impostor343.cseroadmap.lumasync`):
+- **Method**: `ingestLumaEvent` via `ContentResolver.call(uri, "ingestLumaEvent", null, extras)`
+- **Extras Bundle**:
+  - `schemaVersion` (`int`): `2`
+  - `sourceApp` (`String`): `"io.github.impostor343.luma"`
+  - `eventId` (`String`): unique idempotency key (e.g. `"luma_<uuid>"`)
+  - `eventType` (`String`):
+    1. `LUMA_SESSION_COMPLETED` — marks session completed in Bytewise without echoing back
+    2. `LUMA_SESSION_REOPENED` — reopens session in Bytewise without echoing back
+    3. `LUMA_SESSION_SCHEDULED` — stores/displays planned time slot (`startTimeMinutes`, `endTimeMinutes`, `durationLimitMinutes`, `remindBeforeMinutes`, `useFlashStart`, `useFlashEnd`, `alarmMode`, `updatedAt`) and updates `scheduledDate` if changed in Luma, without echoing `PLANS_UPDATED`
+    4. `LUMA_SESSION_REVIEW_SAVED` — saves/merges structured review and notes (`reviewId`, `dateIso`, `rating`, `understandingRating`, `difficulty`, `writtenReview`, `keyTakeaways`, `whatWasLearned`, `needsRevision`, `personalNotes`, `goodThings`, `badThings`, `tagsCsv`, `updatedAt`) without echoing back
+    5. `LUMA_SESSION_MISSED` — records missed flag (`scheduledDate`, `missedAt`, `penaltyPoints`) and displays a subtle "Missed — Reschedule" badge with 1-tap reschedule in Bytewise's planner
+  - `createdAt` (`long`): epoch milliseconds
+  - `payloadJson` (`String`): JSON payload
+- **ACK Bundle returned by Bytewise**:
+  - `status`: `"ACK"` (stored/applied) | `"ACK_DUPLICATE"` (already seen) | `"REJECTED"` (with `reason`)
+
+### 4. Catch-Up Pull Fallback (Bytewise -> Luma v2)
+On Bytewise launch, resume (`onResume` / `visibilitychange`), and manual **Settings -> Backup and data -> Sync with Luma now**:
+- Queries `content://io.github.impostor343.luma.bytewiseingest/outbound` (`event_id`, `event_type`, `day`, `session_id`, `plan_item_id`, `payload_json`, `created_at`).
+- Stores and applies each event through the exact same idempotent handler as `ingestLumaEvent`.
+- Acknowledges received IDs via `ContentResolver.call(Uri.parse("content://io.github.impostor343.luma.bytewiseingest"), "ackOutbound", null, extras)` with `eventIds` (`ArrayList<String>`) and `eventId` (when single).
+
+### 5. Read-Only Pull Endpoints (Luma -> Bytewise, v1 Compatible)
+Bytewise serves strictly read-only query URIs on `BytewiseSyncProvider` (`io.github.impostor343.cseroadmap.lumasync`, protected by `BYTEWISE_SYNC_READ`):
+- `content://io.github.impostor343.cseroadmap.lumasync/meta`
+- `content://io.github.impostor343.cseroadmap.lumasync/events?sinceSeq=0&epoch=<UUID>&limit=500`
+- `content://io.github.impostor343.cseroadmap.lumasync/snapshot`
+- `content://io.github.impostor343.cseroadmap.lumasync/plans` (supports `date`, `fromDate`, `toDate`, `moduleId`)
 
 All write methods (`insert`, `bulkInsert`, `update`, `delete`) throw `UnsupportedOperationException`.
+
+### 6. Echo-Loop Prevention
+All Luma-originated mutations are tagged with `origin = "luma"` in Bytewise's JS layer. They persist to IndexedDB, update the UI live, and mirror silently to Bytewise's native SQLite `/snapshot` and `/plans` tables **without** enqueuing outbound `SESSION_COMPLETED`, `SESSION_REOPENED`, `PLANS_UPDATED`, or `SESSION_REVIEW_UPDATED` events back to Luma.
 
 ---
 

@@ -106,6 +106,62 @@
     navigator.serviceWorker.getRegistration().then(function (r) { st.textContent = r && r.active ? 'Offline ready: the app and all roadmap data are saved on this device after your first visit. Use the browser menu > Install app / Add to Home screen.' : 'Offline copy is being prepared. Reload once while online, then check again.'; });
     return box;
   }
+  function lumaSyncCard() {
+    var box = card('Luma Two-Way Sync (offline v2)');
+    var LS = window.LumaSync;
+    if (!LS || !LS.isNative()) {
+      box.appendChild(h('p', { class: 'muted small', text: 'Offline two-way sync with Luma (completions, date-wise plans, scheduled time slots, reviews & missed alerts) runs automatically inside the Android app.' }));
+      return box;
+    }
+    var summary = h('p', { class: 'muted small', text: 'Checking Luma connection…' });
+    var stats = h('div', { class: 'luma-sync-stats' });
+    var syncMsg = h('p', { class: 'muted small', role: 'status' });
+    var syncBtn = h('button', { type: 'button', class: 'btn primary', text: 'Sync with Luma now' });
+
+    function paintStatus(st) {
+      stats.replaceChildren();
+      if (!st) {
+        summary.textContent = 'Luma sync bridge is ready.';
+        return;
+      }
+      summary.textContent = st.peerTrusted
+        ? 'Connected to Luma (mutual signature verified · schema v2).'
+        : 'Luma not detected with a matching signature on this device. Events stay queued locally.';
+      [
+        ['Completions', String(st.activeCompletions || 0)],
+        ['Planned lectures', String(st.plannedItemsCount || 0)],
+        ['Pending push', String(st.pendingEvents || 0)],
+        ['Applied from Luma', String(st.appliedInboundCount || 0)]
+      ].forEach(function (pair) {
+        stats.appendChild(h('div', { class: 'luma-sync-stat' },
+          h('span', { class: 'muted small', text: pair[0] }),
+          h('strong', { text: pair[1] })));
+      });
+    }
+
+    syncBtn.addEventListener('click', function () {
+      syncBtn.disabled = true;
+      syncMsg.textContent = 'Pulling updates from Luma and flushing outbox…';
+      LS.syncNow().then(function (res) {
+        syncBtn.disabled = false;
+        paintStatus(res);
+        var pulled = (res && res.appliedInbound) || 0;
+        syncMsg.textContent = pulled
+          ? ('Sync complete · applied ' + pulled + ' update' + (pulled === 1 ? '' : 's') + ' from Luma.')
+          : 'Sync complete · Bytewise and Luma are up to date.';
+      }).catch(function () {
+        syncBtn.disabled = false;
+        syncMsg.textContent = 'Could not reach Luma right now.';
+      });
+    });
+
+    box.appendChild(summary);
+    box.appendChild(stats);
+    box.appendChild(h('div', { class: 'btnrow' }, syncBtn));
+    box.appendChild(syncMsg);
+    LS.status().then(paintStatus).catch(function () {});
+    return box;
+  }
   // ---- Appearance page: live preview first, then the colour / font / mode / size controls, then a contrast check ----
   function preview() {
     var box = h('section', { class: 'card ap-preview', 'aria-label': 'Live preview' }), row = h('div', { class: 'ap-cards' });
@@ -149,8 +205,9 @@
       root.appendChild(card('Backup and restore', h('p', { class: 'muted small', text: 'Your data lives only on this device. Clearing browser data deletes it, so export a backup regularly.' }),
       h('div', { class: 'btnrow' }, h('button', { type: 'button', class: 'btn primary', onclick: exportBackup, text: 'Export backup' }),
         h('label', { class: 'btn ghost' }, 'Restore backup', h('input', { type: 'file', accept: 'application/json,.json', hidden: true, onchange: function () { if (this.files[0]) { restore(this.files[0]); } this.value = ''; } }))), msg));
-    root.appendChild(about());
-    root.appendChild(legacy());
+      root.appendChild(lumaSyncCard());
+      root.appendChild(about());
+      root.appendChild(legacy());
     S.all('meta').then(function (m) { var b = m.filter(function (x) { return x.key === 'lastBackupAt'; })[0]; root.appendChild(h('p', { class: 'muted small', text: b ? 'Last backup exported: ' + U.stamp(b.value) : 'No backup exported yet from this version.' })); }).catch(function () {});
       return;
     }

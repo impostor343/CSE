@@ -44,6 +44,7 @@ public final class LumaSyncContract {
     private LumaSyncContract() {}
 
     public static final int SCHEMA_VERSION = 1;
+    public static final int SCHEMA_VERSION_V2 = 2;
     public static final int PLANS_SCHEMA_VERSION = 1;
 
     public static final String BYTEWISE_PACKAGE = "PKG";
@@ -52,6 +53,7 @@ public final class LumaSyncContract {
     public static final String BYTEWISE_AUTHORITY = BYTEWISE_PACKAGE + ".lumasync";
     public static final String LUMA_INGEST_AUTHORITY = LUMA_PACKAGE + ".bytewiseingest";
     public static final Uri LUMA_INGEST_URI = Uri.parse("content://" + LUMA_INGEST_AUTHORITY);
+    public static final Uri LUMA_OUTBOUND_URI = Uri.parse("content://" + LUMA_INGEST_AUTHORITY + "/outbound");
 
     public static final String PERM_BYTEWISE_READ = BYTEWISE_PACKAGE + ".permission.BYTEWISE_SYNC_READ";
     public static final String PERM_LUMA_INGEST = LUMA_PACKAGE + ".permission.LUMA_SYNC_INGEST";
@@ -62,13 +64,16 @@ public final class LumaSyncContract {
     public static final String PATH_SNAPSHOT = "snapshot";
     public static final String PATH_PLANS = "plans";
 
-    // Method and Bundle keys for immediate Binder push into Luma's ingest provider
+    // Binder call methods
     public static final String METHOD_INGEST_EVENT = "ingestEvent";
+    public static final String METHOD_INGEST_LUMA_EVENT = "ingestLumaEvent";
+    public static final String METHOD_ACK_OUTBOUND = "ackOutbound";
 
     public static final String KEY_SCHEMA_VERSION = "schemaVersion";
     public static final String KEY_SOURCE_APP = "sourceApp";
     public static final String KEY_SOURCE_EPOCH = "sourceEpoch";
     public static final String KEY_EVENT_ID = "eventId";
+    public static final String KEY_EVENT_IDS = "eventIds";
     public static final String KEY_SEQ = "seq";
     public static final String KEY_EVENT_TYPE = "eventType";
     public static final String KEY_CREATED_AT = "createdAt";
@@ -78,18 +83,40 @@ public final class LumaSyncContract {
     public static final String KEY_APPLIED_SEQ = "appliedSeq";
     public static final String KEY_REASON = "reason";
 
-    // Event types
+    // Outbound event types (Bytewise -> Luma)
     public static final String EVENT_SESSION_COMPLETED = "SESSION_COMPLETED";
     public static final String EVENT_SESSION_REOPENED = "SESSION_REOPENED";
     public static final String EVENT_SNAPSHOT_RESET = "SNAPSHOT_RESET";
     public static final String EVENT_SNAPSHOT_READY = "SNAPSHOT_READY";
     public static final String EVENT_PLANS_UPDATED = "PLANS_UPDATED";
+    public static final String EVENT_SESSION_REVIEW_UPDATED = "SESSION_REVIEW_UPDATED";
+    public static final String EVENT_SESSION_NOTE_UPDATED = "SESSION_NOTE_UPDATED";
 
-    // Acknowledgement statuses returned by Luma
+    // Inbound event types (Luma -> Bytewise)
+    public static final String LUMA_EVENT_SESSION_COMPLETED = "LUMA_SESSION_COMPLETED";
+    public static final String LUMA_EVENT_SESSION_REOPENED = "LUMA_SESSION_REOPENED";
+    public static final String LUMA_EVENT_SESSION_SCHEDULED = "LUMA_SESSION_SCHEDULED";
+    public static final String LUMA_EVENT_SESSION_REVIEW_SAVED = "LUMA_SESSION_REVIEW_SAVED";
+    public static final String LUMA_EVENT_SESSION_MISSED = "LUMA_SESSION_MISSED";
+
+    // Acknowledgement statuses
     public static final String ACK_OK = "ACK";
     public static final String ACK_DUPLICATE = "ACK_DUPLICATE";
     public static final String ACK_NEED_FULL_SYNC = "NEED_FULL_SYNC";
     public static final String ACK_REJECTED = "REJECTED";
+
+    public static boolean isV2OutboundEvent(String eventType) {
+        return EVENT_SESSION_REVIEW_UPDATED.equals(eventType)
+                || EVENT_SESSION_NOTE_UPDATED.equals(eventType);
+    }
+
+    public static boolean isSupportedLumaInboundEvent(String eventType) {
+        return LUMA_EVENT_SESSION_COMPLETED.equals(eventType)
+                || LUMA_EVENT_SESSION_REOPENED.equals(eventType)
+                || LUMA_EVENT_SESSION_SCHEDULED.equals(eventType)
+                || LUMA_EVENT_SESSION_REVIEW_SAVED.equals(eventType)
+                || LUMA_EVENT_SESSION_MISSED.equals(eventType);
+    }
 }
 '''
 
@@ -271,7 +298,7 @@ import org.json.JSONObject;
  */
 public final class LumaSyncDbHelper extends SQLiteOpenHelper {
     private static final String DB_NAME = "bytewise_luma_sync.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 3;
     private static final int ACKED_RETENTION_LIMIT = 500;
     private static final int MAX_INLINE_PLAN_ITEMS = 250;
 
@@ -420,6 +447,7 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
         );
 
         createPlannedSessionsTable(db);
+        createInboundLumaEventsTable(db);
     }
 
     private void createPlannedSessionsTable(SQLiteDatabase db) {
@@ -450,10 +478,33 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_planned_sessions_day ON planned_sessions(day)");
     }
 
+    private void createInboundLumaEventsTable(SQLiteDatabase db) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS inbound_luma_events (" +
+            "  event_id TEXT PRIMARY KEY," +
+            "  event_type TEXT NOT NULL," +
+            "  source_app TEXT NOT NULL," +
+            "  schema_version INTEGER NOT NULL," +
+            "  day INTEGER NOT NULL DEFAULT 0," +
+            "  session_id TEXT NOT NULL DEFAULT ''," +
+            "  plan_item_id TEXT NOT NULL DEFAULT ''," +
+            "  payload_json TEXT NOT NULL," +
+            "  created_at_ms INTEGER NOT NULL DEFAULT 0," +
+            "  received_at TEXT NOT NULL," +
+            "  applied_in_web INTEGER NOT NULL DEFAULT 0," +
+            "  applied_at TEXT" +
+            ")"
+        );
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_inbound_luma_pending ON inbound_luma_events(applied_in_web, created_at_ms)");
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion < 2) {
             createPlannedSessionsTable(db);
+        }
+        if (oldVersion < 3) {
+            createInboundLumaEventsTable(db);
         }
     }
 
@@ -615,6 +666,10 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
     }
 
     public EnqueueResult recordCompletion(String epoch, JSONObject rec) throws Exception {
+        return recordCompletion(epoch, rec, false);
+    }
+
+    public EnqueueResult recordCompletion(String epoch, JSONObject rec, boolean silent) throws Exception {
         long completionId = rec.optLong("completionId", -1L);
         int day = rec.optInt("day", 0);
         if (completionId <= 0 || day <= 0) {
@@ -629,9 +684,12 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
         try {
             db.insertWithOnConflict("session_records", null, recordToValues(rec, epoch, now),
                     SQLiteDatabase.CONFLICT_REPLACE);
-            long seq = enqueueEventInternal(db, dedupeKey, epoch,
-                    LumaSyncContract.EVENT_SESSION_COMPLETED, completionId, day,
-                    rec.toString(), now, eventId);
+            long seq = -1L;
+            if (!silent) {
+                seq = enqueueEventInternal(db, dedupeKey, epoch,
+                        LumaSyncContract.EVENT_SESSION_COMPLETED, completionId, day,
+                        rec.toString(), now, eventId);
+            }
             String hash = recomputeSnapshotHash(db);
             putMeta(db, "source_epoch", epoch);
             putMeta(db, "snapshot_hash", hash);
@@ -645,6 +703,10 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
     }
 
     public int recordReopen(String epoch, String reopenedAt, JSONArray records) throws Exception {
+        return recordReopen(epoch, reopenedAt, records, false);
+    }
+
+    public int recordReopen(String epoch, String reopenedAt, JSONArray records, boolean silent) throws Exception {
         if (records == null || records.length() == 0) {
             return 0;
         }
@@ -669,13 +731,15 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
                 rec.put("isActive", false);
                 db.insertWithOnConflict("session_records", null, recordToValues(rec, epoch, now),
                         SQLiteDatabase.CONFLICT_REPLACE);
-                String eventId = UUID.randomUUID().toString();
-                String dedupeKey = "REOPEN:" + epoch + ":" + completionId + ":" + effectiveReopenedAt;
-                long seq = enqueueEventInternal(db, dedupeKey, epoch,
-                        LumaSyncContract.EVENT_SESSION_REOPENED, completionId, day,
-                        rec.toString(), now, eventId);
-                if (seq > 0) {
-                    enqueuedCount++;
+                if (!silent) {
+                    String eventId = UUID.randomUUID().toString();
+                    String dedupeKey = "REOPEN:" + epoch + ":" + completionId + ":" + effectiveReopenedAt;
+                    long seq = enqueueEventInternal(db, dedupeKey, epoch,
+                            LumaSyncContract.EVENT_SESSION_REOPENED, completionId, day,
+                            rec.toString(), now, eventId);
+                    if (seq > 0) {
+                        enqueuedCount++;
+                    }
                 }
             }
             String hash = recomputeSnapshotHash(db);
@@ -685,6 +749,36 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
             putMeta(db, "updated_at", now);
             db.setTransactionSuccessful();
             return enqueuedCount;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public EnqueueResult recordSessionReviewOrNote(String epoch, String eventType, int day, JSONObject payload)
+            throws Exception {
+        if (!LumaSyncContract.isV2OutboundEvent(eventType) || day <= 0 || payload == null) {
+            throw new IllegalArgumentException("Invalid review or note event");
+        }
+        String now = nowIso();
+        String eventId = UUID.randomUUID().toString();
+        String dedupeKey = eventType + ":" + epoch + ":" + day + ":" + now + ":" + eventId;
+
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            // Supersede earlier pending review/note updates for the same day & type to coalesce rapid edits.
+            ContentValues sup = new ContentValues();
+            sup.put("state", "SUPERSEDED");
+            sup.put("last_error", "superseded_by_newer_edit");
+            db.update("outbox_events", sup, "state = ? AND event_type = ? AND day = ?",
+                    new String[]{"PENDING", eventType, String.valueOf(day)});
+
+            long seq = enqueueEventInternal(db, dedupeKey, epoch, eventType, 0L, day,
+                    payload.toString(), now, eventId);
+            putMeta(db, "source_epoch", epoch);
+            putMeta(db, "updated_at", now);
+            db.setTransactionSuccessful();
+            return new EnqueueResult(seq > 0, seq, eventId, getMeta(db, "snapshot_hash", ""));
         } finally {
             db.endTransaction();
         }
@@ -768,6 +862,10 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
     }
 
     public PlansSyncResult syncPlans(String epoch, String reason, JSONArray items) throws Exception {
+        return syncPlans(epoch, reason, items, false);
+    }
+
+    public PlansSyncResult syncPlans(String epoch, String reason, JSONArray items, boolean silent) throws Exception {
         String now = nowIso();
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
@@ -805,7 +903,7 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
             String newHash = recomputePlansHash(db);
             boolean changed = !wasReady || !newHash.equals(prevHash);
 
-            if (changed) {
+            if (changed && !silent) {
                 // Supersede older pending PLANS_UPDATED events so Luma always gets the latest full schedule.
                 ContentValues sup = new ContentValues();
                 sup.put("state", "SUPERSEDED");
@@ -835,6 +933,97 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
         } finally {
             db.endTransaction();
         }
+    }
+
+    public String recordInboundLumaEvent(String eventId, String eventType, String sourceApp,
+                                         int schemaVersion, int day, String sessionId,
+                                         String planItemId, String payloadJson, long createdAtMs) {
+        if (eventId == null || eventId.trim().isEmpty()) {
+            return LumaSyncContract.ACK_REJECTED;
+        }
+        String now = nowIso();
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put("event_id", eventId.trim());
+            cv.put("event_type", eventType);
+            cv.put("source_app", sourceApp == null ? LumaSyncContract.LUMA_PACKAGE : sourceApp);
+            cv.put("schema_version", schemaVersion);
+            cv.put("day", day);
+            cv.put("session_id", sessionId == null ? "" : sessionId);
+            cv.put("plan_item_id", planItemId == null ? "" : planItemId);
+            cv.put("payload_json", payloadJson);
+            cv.put("created_at_ms", createdAtMs > 0 ? createdAtMs : System.currentTimeMillis());
+            cv.put("received_at", now);
+            cv.put("applied_in_web", 0);
+            long rowId = db.insertWithOnConflict("inbound_luma_events", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
+            putMeta(db, "last_inbound_at", now);
+            db.setTransactionSuccessful();
+            return rowId == -1L ? LumaSyncContract.ACK_DUPLICATE : LumaSyncContract.ACK_OK;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public JSONArray fetchPendingInboundLumaEvents(int limit) {
+        JSONArray out = new JSONArray();
+        SQLiteDatabase db = getReadableDatabase();
+        int clamped = Math.max(1, Math.min(limit, 500));
+        Cursor c = db.query(
+            "inbound_luma_events",
+            new String[]{"event_id", "event_type", "source_app", "schema_version",
+                    "day", "session_id", "plan_item_id", "payload_json", "created_at_ms", "received_at"},
+            "applied_in_web = 0",
+            null, null, null,
+            "created_at_ms ASC, rowid ASC",
+            String.valueOf(clamped)
+        );
+        try {
+            while (c.moveToNext()) {
+                JSONObject row = new JSONObject();
+                row.put("eventId", c.getString(0));
+                row.put("eventType", c.getString(1));
+                row.put("sourceApp", c.getString(2));
+                row.put("schemaVersion", c.getInt(3));
+                row.put("day", c.getInt(4));
+                row.put("sessionId", c.getString(5));
+                row.put("planItemId", c.getString(6));
+                row.put("payloadJson", c.getString(7));
+                row.put("createdAt", c.getLong(8));
+                row.put("receivedAt", c.getString(9));
+                out.put(row);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            c.close();
+        }
+        return out;
+    }
+
+    public int markInboundLumaEventsApplied(List<String> eventIds) {
+        if (eventIds == null || eventIds.isEmpty()) {
+            return 0;
+        }
+        String now = nowIso();
+        int updated = 0;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put("applied_in_web", 1);
+            cv.put("applied_at", now);
+            for (String id : eventIds) {
+                if (id == null || id.trim().isEmpty()) {
+                    continue;
+                }
+                updated += db.update("inbound_luma_events", cv, "event_id = ?", new String[]{id.trim()});
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        return updated;
     }
 
     public List<OutboxEvent> fetchPendingEvents(int limit) {
@@ -1088,11 +1277,14 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
             out.put("plansUpdatedAt", getMeta(db, "plans_updated_at", ""));
             out.put("lastAckedSeq", Long.parseLong(getMeta(db, "last_acked_seq", "0")));
             out.put("lastSyncAt", getMeta(db, "last_sync_at", ""));
+            out.put("lastInboundAt", getMeta(db, "last_inbound_at", ""));
             out.put("lastError", getMeta(db, "last_error", ""));
             out.put("activeCount", scalarLong(db, "SELECT COUNT(*) FROM session_records WHERE is_active = 1", null));
             out.put("totalRecords", scalarLong(db, "SELECT COUNT(*) FROM session_records", null));
             out.put("plannedCount", scalarLong(db, "SELECT COUNT(*) FROM planned_sessions", null));
             out.put("pendingCount", scalarLong(db, "SELECT COUNT(*) FROM outbox_events WHERE state = ?", new String[]{"PENDING"}));
+            out.put("pendingInboundCount", scalarLong(db, "SELECT COUNT(*) FROM inbound_luma_events WHERE applied_in_web = 0", null));
+            out.put("appliedInboundCount", scalarLong(db, "SELECT COUNT(*) FROM inbound_luma_events WHERE applied_in_web = 1", null));
         } catch (Exception ignored) {}
         return out;
     }
@@ -1102,7 +1294,9 @@ public final class LumaSyncDbHelper extends SQLiteOpenHelper {
 JAVA["LumaSyncDispatcher.java"] = r'''package PKG;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.os.Bundle;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -1110,9 +1304,11 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
 
 /**
- * Serial offline event dispatcher with capped exponential backoff retries and ACK tracking.
+ * Serial offline event dispatcher with capped exponential backoff retries, ACK tracking,
+ * and v2 outbound catch-up pull from Luma.
  * Never throws uncaught exceptions or blocks Bytewise UI threads.
  */
 public final class LumaSyncDispatcher {
@@ -1132,6 +1328,7 @@ public final class LumaSyncDispatcher {
     );
 
     private static final AtomicBoolean FLUSH_RUNNING = new AtomicBoolean(false);
+    private static final AtomicBoolean PULL_RUNNING = new AtomicBoolean(false);
     private static volatile ScheduledFuture<?> pendingRetryTask;
 
     private LumaSyncDispatcher() {}
@@ -1151,6 +1348,137 @@ public final class LumaSyncDispatcher {
                 flushInternal(appCtx, forceImmediate);
             }
         });
+    }
+
+    public static void pullFromLumaAsync(final Context context) {
+        if (context == null) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                pullFromLumaInternal(appCtx);
+            }
+        });
+    }
+
+    public static int pullFromLumaBlocking(final Context context) {
+        if (context == null) {
+            return 0;
+        }
+        return pullFromLumaInternal(context.getApplicationContext());
+    }
+
+    private static int pullFromLumaInternal(Context appCtx) {
+        if (!PULL_RUNNING.compareAndSet(false, true)) {
+            return 0;
+        }
+        int newCount = 0;
+        try {
+            if (!LumaSyncAuth.isTrustedPeerInstalled(appCtx)) {
+                return 0;
+            }
+            LumaSyncDbHelper db = LumaSyncDbHelper.getInstance(appCtx);
+            ArrayList<String> ackIds = new ArrayList<>();
+            Cursor c = null;
+            try {
+                c = appCtx.getContentResolver().query(
+                    LumaSyncContract.LUMA_OUTBOUND_URI,
+                    null, null, null, null
+                );
+                if (c != null) {
+                    int idxEventId = c.getColumnIndex("event_id");
+                    int idxEventType = c.getColumnIndex("event_type");
+                    int idxDay = c.getColumnIndex("day");
+                    int idxSessionId = c.getColumnIndex("session_id");
+                    int idxPlanItemId = c.getColumnIndex("plan_item_id");
+                    int idxPayload = c.getColumnIndex("payload_json");
+                    int idxCreated = c.getColumnIndex("created_at");
+
+                    while (c.moveToNext()) {
+                        String eventId = idxEventId >= 0 ? c.getString(idxEventId) : null;
+                        String eventType = idxEventType >= 0 ? c.getString(idxEventType) : null;
+                        String payloadJson = idxPayload >= 0 ? c.getString(idxPayload) : null;
+                        if (eventId == null || eventId.trim().isEmpty()
+                                || !LumaSyncContract.isSupportedLumaInboundEvent(eventType)
+                                || payloadJson == null || payloadJson.trim().isEmpty()) {
+                            continue;
+                        }
+                        int day = idxDay >= 0 && !c.isNull(idxDay) ? c.getInt(idxDay) : 0;
+                        String sessionId = idxSessionId >= 0 && !c.isNull(idxSessionId) ? c.getString(idxSessionId) : "";
+                        String planItemId = idxPlanItemId >= 0 && !c.isNull(idxPlanItemId) ? c.getString(idxPlanItemId) : "";
+                        long createdAtMs = idxCreated >= 0 && !c.isNull(idxCreated) ? c.getLong(idxCreated) : System.currentTimeMillis();
+
+                        // Validate JSON payload before storing.
+                        JSONObject parsed = null;
+                        try {
+                            parsed = new JSONObject(payloadJson);
+                        } catch (Exception badJson) {
+                            continue;
+                        }
+                        if (day <= 0) {
+                            day = parsed.optInt("day", 0);
+                        }
+                        if (sessionId.isEmpty()) {
+                            sessionId = parsed.optString("sessionId", "");
+                        }
+                        if (planItemId.isEmpty()) {
+                            planItemId = parsed.optString("planItemId", "");
+                        }
+
+                        String status = db.recordInboundLumaEvent(
+                            eventId.trim(),
+                            eventType,
+                            LumaSyncContract.LUMA_PACKAGE,
+                            LumaSyncContract.SCHEMA_VERSION_V2,
+                            day,
+                            sessionId,
+                            planItemId,
+                            payloadJson,
+                            createdAtMs
+                        );
+                        if (LumaSyncContract.ACK_OK.equals(status)) {
+                            newCount++;
+                            ackIds.add(eventId.trim());
+                        } else if (LumaSyncContract.ACK_DUPLICATE.equals(status)) {
+                            ackIds.add(eventId.trim());
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Peer may be older Luma v1 without /outbound URI — degrade silently.
+            } finally {
+                if (c != null) {
+                    try { c.close(); } catch (Exception ignored) {}
+                }
+            }
+
+            if (!ackIds.isEmpty()) {
+                try {
+                    Bundle ackExtras = new Bundle();
+                    ackExtras.putStringArrayList(LumaSyncContract.KEY_EVENT_IDS, ackIds);
+                    if (ackIds.size() == 1) {
+                        ackExtras.putString(LumaSyncContract.KEY_EVENT_ID, ackIds.get(0));
+                    }
+                    appCtx.getContentResolver().call(
+                        LumaSyncContract.LUMA_INGEST_URI,
+                        LumaSyncContract.METHOD_ACK_OUTBOUND,
+                        null,
+                        ackExtras
+                    );
+                } catch (Exception ignored) {}
+            }
+
+            if (newCount > 0) {
+                LumaSyncPlugin.notifyInboundEventsAvailable(newCount);
+            }
+            return newCount;
+        } catch (Exception ignored) {
+            return newCount;
+        } finally {
+            PULL_RUNNING.set(false);
+        }
     }
 
     private static void scheduleDelayedFlush(final Context appCtx, long delayMs) {
@@ -1196,8 +1524,11 @@ public final class LumaSyncDispatcher {
                     scheduleDelayedFlush(appCtx, ev.nextRetryAt - System.currentTimeMillis());
                     break;
                 }
+                int schemaVer = LumaSyncContract.isV2OutboundEvent(ev.eventType)
+                        ? LumaSyncContract.SCHEMA_VERSION_V2
+                        : LumaSyncContract.SCHEMA_VERSION;
                 Bundle extras = new Bundle();
-                extras.putInt(LumaSyncContract.KEY_SCHEMA_VERSION, LumaSyncContract.SCHEMA_VERSION);
+                extras.putInt(LumaSyncContract.KEY_SCHEMA_VERSION, schemaVer);
                 extras.putString(LumaSyncContract.KEY_SOURCE_APP, LumaSyncContract.BYTEWISE_PACKAGE);
                 extras.putString(LumaSyncContract.KEY_SOURCE_EPOCH, ev.sourceEpoch);
                 extras.putString(LumaSyncContract.KEY_EVENT_ID, ev.eventId);
@@ -1229,9 +1560,10 @@ public final class LumaSyncDispatcher {
                         break;
                     } else {
                         String reason = resp.getString(LumaSyncContract.KEY_REASON, status.isEmpty() ? "unknown_status" : status);
-                        if (LumaSyncContract.EVENT_PLANS_UPDATED.equals(ev.eventType)) {
-                            // Peer may be an older Luma version that does not yet support PLANS_UPDATED.
-                            // Never stall SESSION_COMPLETED / SESSION_REOPENED behind it; Luma can always pull /plans.
+                        if (LumaSyncContract.EVENT_PLANS_UPDATED.equals(ev.eventType)
+                                || LumaSyncContract.isV2OutboundEvent(ev.eventType)) {
+                            // Peer may be an older Luma version that does not yet support v2/plans push.
+                            // Never stall SESSION_COMPLETED / SESSION_REOPENED behind it.
                             db.markEventDeferred(ev.seq, "rejected:" + reason);
                             continue;
                         }
@@ -1276,18 +1608,57 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Capacitor native bridge plugin registered as "LumaSyncBridge".
+ * Supports two-way v2 sync (outbound completions/plans/reviews + inbound Luma events).
  * All methods execute off the main thread and resolve cleanly so Bytewise UI is never interrupted.
  */
 @CapacitorPlugin(name = "LumaSyncBridge")
 public class LumaSyncPlugin extends Plugin {
+    private static volatile LumaSyncPlugin activeInstance;
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = this;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        super.handleOnDestroy();
+    }
+
+    public static void notifyInboundEventsAvailable(int count) {
+        LumaSyncPlugin inst = activeInstance;
+        if (inst == null) {
+            return;
+        }
+        try {
+            JSObject data = new JSObject();
+            data.put("count", count);
+            inst.notifyListeners("lumaInboundEvents", data);
+        } catch (Exception ignored) {}
+    }
 
     @PluginMethod
     public void recordCompletion(final PluginCall call) {
+        recordCompletionInternal(call, false);
+    }
+
+    @PluginMethod
+    public void mirrorCompletionSilent(final PluginCall call) {
+        recordCompletionInternal(call, true);
+    }
+
+    private void recordCompletionInternal(final PluginCall call, final boolean silent) {
         final Context ctx = getContext().getApplicationContext();
         final String epoch = call.getString("epoch", "");
         final JSObject recordObj = call.getObject("record");
@@ -1305,8 +1676,10 @@ public class LumaSyncPlugin extends Plugin {
                 JSObject out = new JSObject();
                 try {
                     LumaSyncDbHelper db = LumaSyncDbHelper.getInstance(ctx);
-                    LumaSyncDbHelper.EnqueueResult res = db.recordCompletion(epoch, new JSONObject(rawJson));
-                    LumaSyncDispatcher.flushAsync(ctx, true);
+                    LumaSyncDbHelper.EnqueueResult res = db.recordCompletion(epoch, new JSONObject(rawJson), silent);
+                    if (!silent) {
+                        LumaSyncDispatcher.flushAsync(ctx, true);
+                    }
                     out.put("ok", true);
                     out.put("enqueued", res.enqueued);
                     out.put("seq", res.seq);
@@ -1323,6 +1696,15 @@ public class LumaSyncPlugin extends Plugin {
 
     @PluginMethod
     public void recordReopen(final PluginCall call) {
+        recordReopenInternal(call, false);
+    }
+
+    @PluginMethod
+    public void mirrorReopenSilent(final PluginCall call) {
+        recordReopenInternal(call, true);
+    }
+
+    private void recordReopenInternal(final PluginCall call, final boolean silent) {
         final Context ctx = getContext().getApplicationContext();
         final String epoch = call.getString("epoch", "");
         final String reopenedAt = call.getString("reopenedAt", "");
@@ -1341,10 +1723,51 @@ public class LumaSyncPlugin extends Plugin {
                 JSObject out = new JSObject();
                 try {
                     LumaSyncDbHelper db = LumaSyncDbHelper.getInstance(ctx);
-                    int count = db.recordReopen(epoch, reopenedAt, new JSONArray(rawJson));
-                    LumaSyncDispatcher.flushAsync(ctx, true);
+                    int count = db.recordReopen(epoch, reopenedAt, new JSONArray(rawJson), silent);
+                    if (!silent) {
+                        LumaSyncDispatcher.flushAsync(ctx, true);
+                    }
                     out.put("ok", true);
                     out.put("enqueuedCount", count);
+                } catch (Exception ex) {
+                    out.put("ok", false);
+                    out.put("error", ex.getClass().getSimpleName());
+                }
+                call.resolve(out);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void recordReviewOrNote(final PluginCall call) {
+        final Context ctx = getContext().getApplicationContext();
+        final String epoch = call.getString("epoch", "");
+        final String eventType = call.getString("eventType", LumaSyncContract.EVENT_SESSION_REVIEW_UPDATED);
+        final Integer dayVal = call.getInt("day", 0);
+        final int day = dayVal == null ? 0 : dayVal;
+        final JSObject payloadObj = call.getObject("payload");
+        if (epoch == null || epoch.isEmpty() || day <= 0 || payloadObj == null
+                || !LumaSyncContract.isV2OutboundEvent(eventType)) {
+            JSObject err = new JSObject();
+            err.put("ok", false);
+            err.put("error", "invalid_args");
+            call.resolve(err);
+            return;
+        }
+        final String rawJson = payloadObj.toString();
+        LumaSyncDispatcher.execute(new Runnable() {
+            @Override
+            public void run() {
+                JSObject out = new JSObject();
+                try {
+                    LumaSyncDbHelper db = LumaSyncDbHelper.getInstance(ctx);
+                    LumaSyncDbHelper.EnqueueResult res = db.recordSessionReviewOrNote(
+                            epoch, eventType, day, new JSONObject(rawJson));
+                    LumaSyncDispatcher.flushAsync(ctx, true);
+                    out.put("ok", true);
+                    out.put("enqueued", res.enqueued);
+                    out.put("seq", res.seq);
+                    out.put("eventId", res.eventId);
                 } catch (Exception ex) {
                     out.put("ok", false);
                     out.put("error", ex.getClass().getSimpleName());
@@ -1398,6 +1821,8 @@ public class LumaSyncPlugin extends Plugin {
         final Context ctx = getContext().getApplicationContext();
         final String epoch = call.getString("epoch", "");
         final String reason = call.getString("reason", "plan-updated");
+        final Boolean silentVal = call.getBoolean("silent", false);
+        final boolean silent = silentVal != null && silentVal;
         final JSArray itemsArr = call.getArray("items");
         if (epoch == null || epoch.isEmpty()) {
             JSObject err = new JSObject();
@@ -1413,13 +1838,89 @@ public class LumaSyncPlugin extends Plugin {
                 JSObject out = new JSObject();
                 try {
                     LumaSyncDbHelper db = LumaSyncDbHelper.getInstance(ctx);
-                    LumaSyncDbHelper.PlansSyncResult res = db.syncPlans(epoch, reason, new JSONArray(rawJson));
-                    LumaSyncDispatcher.flushAsync(ctx, true);
+                    LumaSyncDbHelper.PlansSyncResult res = db.syncPlans(epoch, reason, new JSONArray(rawJson), silent);
+                    if (!silent) {
+                        LumaSyncDispatcher.flushAsync(ctx, true);
+                    }
                     out.put("ok", true);
                     out.put("changed", res.changed);
                     out.put("plannedCount", res.plannedCount);
                     out.put("moduleCount", res.moduleCount);
                     out.put("plansHash", res.plansHash);
+                } catch (Exception ex) {
+                    out.put("ok", false);
+                    out.put("error", ex.getClass().getSimpleName());
+                }
+                call.resolve(out);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void pullLumaOutbound(final PluginCall call) {
+        final Context ctx = getContext().getApplicationContext();
+        LumaSyncDispatcher.execute(new Runnable() {
+            @Override
+            public void run() {
+                JSObject out = new JSObject();
+                try {
+                    int pulled = LumaSyncDispatcher.pullFromLumaBlocking(ctx);
+                    out.put("ok", true);
+                    out.put("pulledCount", pulled);
+                } catch (Exception ex) {
+                    out.put("ok", false);
+                    out.put("error", ex.getClass().getSimpleName());
+                }
+                call.resolve(out);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getPendingInboundEvents(final PluginCall call) {
+        final Context ctx = getContext().getApplicationContext();
+        final Integer limitVal = call.getInt("limit", 200);
+        final int limit = limitVal == null ? 200 : limitVal;
+        LumaSyncDispatcher.execute(new Runnable() {
+            @Override
+            public void run() {
+                JSObject out = new JSObject();
+                try {
+                    LumaSyncDbHelper db = LumaSyncDbHelper.getInstance(ctx);
+                    JSONArray arr = db.fetchPendingInboundLumaEvents(limit);
+                    out.put("ok", true);
+                    out.put("events", new JSArray(arr.toString()));
+                } catch (Exception ex) {
+                    out.put("ok", false);
+                    out.put("error", ex.getClass().getSimpleName());
+                }
+                call.resolve(out);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void markInboundEventsApplied(final PluginCall call) {
+        final Context ctx = getContext().getApplicationContext();
+        final JSArray idsArr = call.getArray("eventIds");
+        final List<String> ids = new ArrayList<>();
+        if (idsArr != null) {
+            for (int i = 0; i < idsArr.length(); i++) {
+                String id = idsArr.optString(i, "");
+                if (id != null && !id.isEmpty()) {
+                    ids.add(id);
+                }
+            }
+        }
+        LumaSyncDispatcher.execute(new Runnable() {
+            @Override
+            public void run() {
+                JSObject out = new JSObject();
+                try {
+                    LumaSyncDbHelper db = LumaSyncDbHelper.getInstance(ctx);
+                    int updated = db.markInboundLumaEventsApplied(ids);
+                    out.put("ok", true);
+                    out.put("updatedCount", updated);
                 } catch (Exception ex) {
                     out.put("ok", false);
                     out.put("error", ex.getClass().getSimpleName());
@@ -1471,11 +1972,15 @@ import android.content.ContentValues;
 import android.content.UriMatcher;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Bundle;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import org.json.JSONObject;
 
 /**
- * Strictly read-only ContentProvider exposing Bytewise completion history and delta events to Luma.
+ * Offline IPC ContentProvider between Bytewise and Luma.
+ * - Query paths (/meta, /events, /snapshot, /plans) remain strictly read-only.
+ * - Binder call("ingestLumaEvent", ...) accepts signature-verified two-way v2 pushes from Luma.
  * Protected by:
  *   1) Android signature-level permission (BYTEWISE_SYNC_READ)
  *   2) Runtime Binder UID + package name + SHA-256 signing certificate verification
@@ -1497,6 +2002,91 @@ public class BytewiseSyncProvider extends ContentProvider {
     @Override
     public boolean onCreate() {
         return true;
+    }
+
+    @Nullable
+    @Override
+    public Bundle call(@NonNull String method, @Nullable String arg, @Nullable Bundle extras) {
+        LumaSyncAuth.enforceTrustedCaller(getContext());
+        Bundle resp = new Bundle();
+        if (!LumaSyncContract.METHOD_INGEST_LUMA_EVENT.equals(method)) {
+            resp.putString(LumaSyncContract.KEY_STATUS, LumaSyncContract.ACK_REJECTED);
+            resp.putString(LumaSyncContract.KEY_REASON, "unsupported_method");
+            return resp;
+        }
+        if (extras == null) {
+            resp.putString(LumaSyncContract.KEY_STATUS, LumaSyncContract.ACK_REJECTED);
+            resp.putString(LumaSyncContract.KEY_REASON, "missing_extras");
+            return resp;
+        }
+        int schemaVersion = extras.getInt(LumaSyncContract.KEY_SCHEMA_VERSION, 0);
+        String sourceApp = extras.getString(LumaSyncContract.KEY_SOURCE_APP, "");
+        String eventId = extras.getString(LumaSyncContract.KEY_EVENT_ID, "");
+        String eventType = extras.getString(LumaSyncContract.KEY_EVENT_TYPE, "");
+        long createdAtMs = extras.getLong(LumaSyncContract.KEY_CREATED_AT, 0L);
+        String payloadJson = extras.getString(LumaSyncContract.KEY_PAYLOAD_JSON, "");
+
+        if (schemaVersion < LumaSyncContract.SCHEMA_VERSION_V2) {
+            resp.putString(LumaSyncContract.KEY_STATUS, LumaSyncContract.ACK_REJECTED);
+            resp.putString(LumaSyncContract.KEY_REASON, "unsupported_schema_version");
+            return resp;
+        }
+        if (!LumaSyncContract.LUMA_PACKAGE.equals(sourceApp)) {
+            resp.putString(LumaSyncContract.KEY_STATUS, LumaSyncContract.ACK_REJECTED);
+            resp.putString(LumaSyncContract.KEY_REASON, "invalid_source_app");
+            return resp;
+        }
+        if (eventId == null || eventId.trim().isEmpty()) {
+            resp.putString(LumaSyncContract.KEY_STATUS, LumaSyncContract.ACK_REJECTED);
+            resp.putString(LumaSyncContract.KEY_REASON, "missing_event_id");
+            return resp;
+        }
+        if (!LumaSyncContract.isSupportedLumaInboundEvent(eventType)) {
+            resp.putString(LumaSyncContract.KEY_STATUS, LumaSyncContract.ACK_REJECTED);
+            resp.putString(LumaSyncContract.KEY_REASON, "unsupported_event_type");
+            return resp;
+        }
+        if (payloadJson == null || payloadJson.trim().isEmpty()) {
+            resp.putString(LumaSyncContract.KEY_STATUS, LumaSyncContract.ACK_REJECTED);
+            resp.putString(LumaSyncContract.KEY_REASON, "missing_payload");
+            return resp;
+        }
+
+        JSONObject parsed;
+        try {
+            parsed = new JSONObject(payloadJson);
+        } catch (Exception ex) {
+            resp.putString(LumaSyncContract.KEY_STATUS, LumaSyncContract.ACK_REJECTED);
+            resp.putString(LumaSyncContract.KEY_REASON, "invalid_payload_json");
+            return resp;
+        }
+
+        int day = parsed.optInt("day", 0);
+        String sessionId = parsed.optString("sessionId", "");
+        String planItemId = parsed.optString("planItemId", "");
+        if (day <= 0 && sessionId.length() > 1 && (sessionId.charAt(0) == 'D' || sessionId.charAt(0) == 'd')) {
+            try {
+                day = Integer.parseInt(sessionId.substring(1));
+            } catch (NumberFormatException ignored) {}
+        }
+
+        LumaSyncDbHelper db = LumaSyncDbHelper.getInstance(getContext());
+        String ackStatus = db.recordInboundLumaEvent(
+            eventId.trim(),
+            eventType,
+            sourceApp,
+            schemaVersion,
+            day,
+            sessionId,
+            planItemId,
+            payloadJson,
+            createdAtMs
+        );
+        if (LumaSyncContract.ACK_OK.equals(ackStatus)) {
+            LumaSyncPlugin.notifyInboundEventsAvailable(1);
+        }
+        resp.putString(LumaSyncContract.KEY_STATUS, ackStatus);
+        return resp;
     }
 
     @Nullable
@@ -1550,26 +2140,26 @@ public class BytewiseSyncProvider extends ContentProvider {
     @Override
     public Uri insert(@NonNull Uri uri, @Nullable ContentValues values) {
         LumaSyncAuth.enforceTrustedCaller(getContext());
-        throw new UnsupportedOperationException("BytewiseSyncProvider is read-only");
+        throw new UnsupportedOperationException("BytewiseSyncProvider is read-only for table mutations");
     }
 
     @Override
     public int bulkInsert(@NonNull Uri uri, @NonNull ContentValues[] values) {
         LumaSyncAuth.enforceTrustedCaller(getContext());
-        throw new UnsupportedOperationException("BytewiseSyncProvider is read-only");
+        throw new UnsupportedOperationException("BytewiseSyncProvider is read-only for table mutations");
     }
 
     @Override
     public int delete(@NonNull Uri uri, @Nullable String selection, @Nullable String[] selectionArgs) {
         LumaSyncAuth.enforceTrustedCaller(getContext());
-        throw new UnsupportedOperationException("BytewiseSyncProvider is read-only");
+        throw new UnsupportedOperationException("BytewiseSyncProvider is read-only for table mutations");
     }
 
     @Override
     public int update(@NonNull Uri uri, @Nullable ContentValues values,
                       @Nullable String selection, @Nullable String[] selectionArgs) {
         LumaSyncAuth.enforceTrustedCaller(getContext());
-        throw new UnsupportedOperationException("BytewiseSyncProvider is read-only");
+        throw new UnsupportedOperationException("BytewiseSyncProvider is read-only for table mutations");
     }
 
     private static long parseLongParam(@Nullable String raw, long fallback) {
@@ -1621,12 +2211,20 @@ if "LumaSyncDispatcher.flushAsync(" not in ma_text:
         "    public void onResume() {\n"
         "        super.onResume();\n"
         "        LumaSyncDispatcher.flushAsync(this, true);\n"
+        "        LumaSyncDispatcher.pullFromLumaAsync(this);\n"
         "    }\n"
     )
     last_brace = ma_text.rfind("}")
     if last_brace == -1:
         sys.exit("add_luma_sync: Invalid MainActivity.java structure")
     ma_text = ma_text[:last_brace] + on_resume_block + ma_text[last_brace:]
+    ma_changed = True
+elif "LumaSyncDispatcher.pullFromLumaAsync(" not in ma_text:
+    ma_text = ma_text.replace(
+        "LumaSyncDispatcher.flushAsync(this, true);",
+        "LumaSyncDispatcher.flushAsync(this, true);\n        LumaSyncDispatcher.pullFromLumaAsync(this);",
+        1,
+    )
     ma_changed = True
 
 if ma_changed:

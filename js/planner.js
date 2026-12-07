@@ -45,6 +45,122 @@
     return base;
   }
 
+  function formatMinutesTime(mins) {
+    if (typeof mins !== 'number' || !isFinite(mins) || mins < 0 || mins >= 1440) { return ''; }
+    var h24 = Math.floor(mins / 60), m = Math.round(mins % 60);
+    var suffix = h24 >= 12 ? 'PM' : 'AM';
+    var h12 = h24 % 12;
+    if (h12 === 0) { h12 = 12; }
+    return h12 + ':' + (m < 10 ? '0' + m : m) + ' ' + suffix;
+  }
+
+  function formatAlarmMode(mode) {
+    if (!mode) { return ''; }
+    var clean = String(mode).replace(/_/g, ' ').toLowerCase();
+    return clean.charAt(0).toUpperCase() + clean.slice(1);
+  }
+
+  function formatLumaSlot(meta) {
+    if (!meta || typeof meta !== 'object') { return ''; }
+    var s = formatMinutesTime(meta.startTimeMinutes);
+    var e = formatMinutesTime(meta.endTimeMinutes);
+    var parts = [];
+    if (s && e) { parts.push(s + ' – ' + e); }
+    else if (s) { parts.push('Starts ' + s); }
+    if (typeof meta.durationLimitMinutes === 'number' && meta.durationLimitMinutes > 0) {
+      parts.push(meta.durationLimitMinutes + 'm');
+    }
+    if (typeof meta.remindBeforeMinutes === 'number' && meta.remindBeforeMinutes > 0) {
+      parts.push(meta.remindBeforeMinutes + 'm reminder');
+    }
+    if (meta.alarmMode) { parts.push(formatAlarmMode(meta.alarmMode)); }
+    return parts.join(' · ');
+  }
+
+  function sessionMetaOf(plan, dayNum) {
+    if (!plan || !plan.sessionMeta || typeof plan.sessionMeta !== 'object') { return null; }
+    return plan.sessionMeta[String(dayNum)] || null;
+  }
+
+  function isSessionMissed(plan, dayNum) {
+    var meta = sessionMetaOf(plan, dayNum);
+    return !!(meta && meta.missed && !A.isDone(dayNum));
+  }
+
+  function rescheduleSession(moduleId, dayNum, targetDate) {
+    var p = plans[moduleId];
+    var m = C.module(moduleId);
+    if (!p || !m || !isValidDateKey(targetDate)) { return Promise.resolve(); }
+    var sched = normalizeSchedule(p, m).map(function (e) {
+      return { date: e.date, sessions: e.sessions.filter(function (x) { return x !== dayNum; }), focus: e.focus || '' };
+    }).filter(function (e) { return e.sessions.length > 0; });
+    var target = null;
+    for (var i = 0; i < sched.length; i++) {
+      if (sched[i].date === targetDate) { target = sched[i]; break; }
+    }
+    if (!target) {
+      target = { date: targetDate, sessions: [], focus: '' };
+      sched.push(target);
+    }
+    if (target.sessions.indexOf(dayNum) === -1) { target.sessions.push(dayNum); }
+    sched.sort(function (a, b) { return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0); });
+    var flat = scheduleDays(sched);
+    var sm = Object.assign({}, p.sessionMeta || {});
+    var prevMeta = Object.assign({}, sm[String(dayNum)] || {});
+    sm[String(dayNum)] = Object.assign(prevMeta, {
+      scheduledDate: targetDate,
+      missed: false,
+      missedAt: null,
+      updatedAt: new Date().toISOString()
+    });
+    var updated = Object.assign({}, p, {
+      moduleId: m.id,
+      version: 2,
+      mode: 'datewise',
+      startDate: sched.length ? sched[0].date : targetDate,
+      days: flat,
+      schedule: sched,
+      perDay: sched.length ? Math.max(1, Math.round(flat.length / sched.length)) : 1,
+      sessionMeta: sm,
+      updatedAt: new Date().toISOString()
+    });
+    return savePlan(updated).then(function () { render(true); });
+  }
+
+  function renderSlotAndMissed(plan, dayNum, allowReschedule) {
+    var meta = sessionMetaOf(plan, dayNum);
+    if (!meta) { return null; }
+    var slotText = formatLumaSlot(meta);
+    var missed = isSessionMissed(plan, dayNum);
+    if (!slotText && !missed) { return null; }
+    var row = h('div', { class: 'pl-luma-meta' });
+    if (slotText) {
+      row.appendChild(h('span', { class: 'pl-slot-pill', text: '◷ ' + slotText }));
+    }
+    if (missed) {
+      row.appendChild(h('span', { class: 'pl-missed-pill', text: 'Missed — Reschedule' }));
+      if (allowReschedule && plan && plan.moduleId) {
+        var today = U.todayKey();
+        var tomorrow = U.keyShift(today, 1);
+        var mkBtn = function (label, dateKey) {
+          return h('button', {
+            type: 'button',
+            class: 'pl-resched-btn',
+            text: label,
+            onclick: function (ev) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              rescheduleSession(plan.moduleId, dayNum, dateKey);
+            }
+          });
+        };
+        if (meta.scheduledDate !== today) { row.appendChild(mkBtn('Move to Today', today)); }
+        row.appendChild(mkBtn('Move to Tomorrow', tomorrow));
+      }
+    }
+    return row;
+  }
+
   function chunk(days, k) {
     var out = [], step = Math.max(1, k || 1);
     for (var i = 0; i < days.length; i += step) { out.push(days.slice(i, i + step)); }
@@ -485,7 +601,8 @@
       skip: (existing && Array.isArray(existing.skip)) ? existing.skip.slice() : [],
       suggested: (existing && existing.suggestedPerDay) || null,
       shown: !!existing,
-      splitPer: (existing && existing.perDay) || 2
+      splitPer: (existing && existing.perDay) || 2,
+      sessionMeta: (existing && existing.sessionMeta && typeof existing.sessionMeta === 'object') ? Object.assign({}, existing.sessionMeta) : {}
     };
     scheduleDays(P.schedule).forEach(function (d) { P.sel[d] = true; });
     if (existing && Array.isArray(existing.days)) {
@@ -736,6 +853,19 @@
       var flatDays = scheduleDays(nonEmpty);
       var avgPer = nonEmpty.length ? Math.max(1, Math.round(flatDays.length / nonEmpty.length)) : 1;
       var now = new Date().toISOString();
+      var nextMeta = {};
+      var dateOfDay = {};
+      nonEmpty.forEach(function (e) { e.sessions.forEach(function (dNum) { dateOfDay[String(dNum)] = e.date; }); });
+      Object.keys(P.sessionMeta || {}).forEach(function (dk) {
+        if (!dateOfDay[dk]) { return; }
+        var prevM = Object.assign({}, P.sessionMeta[dk]);
+        if (prevM.scheduledDate && prevM.scheduledDate !== dateOfDay[dk]) {
+          prevM.scheduledDate = dateOfDay[dk];
+          prevM.missed = false;
+          prevM.missedAt = null;
+        }
+        nextMeta[dk] = prevM;
+      });
       return {
         moduleId: m.id,
         version: 2,
@@ -747,6 +877,7 @@
         perDay: avgPer,
         suggestedPerDay: P.suggested || avgPer,
         reason: P.reason || '',
+        sessionMeta: nextMeta,
         savedAt: (existing && existing.savedAt) || now,
         updatedAt: now
       };
@@ -966,10 +1097,12 @@
               paintPlan();
             }
           });
+          var metaBadge = renderSlotAndMissed({ moduleId: m.id, sessionMeta: P.sessionMeta }, dNum, false);
           sessList.appendChild(h('div', { class: 'pl-sess-item' + (done ? ' is-done' : '') },
             h('div', { class: 'pl-sess-info' },
               h('strong', { text: 'Day ' + dNum + ' · ' + title(dNum) }),
-              h('span', { class: 'muted small', text: (s && s.topic ? s.topic : '') + (s && s.time ? ' · ' + s.time : '') + (done ? ' · ✓ Done' : '') })),
+              h('span', { class: 'muted small', text: (s && s.topic ? s.topic : '') + (s && s.time ? ' · ' + s.time : '') + (done ? ' · ✓ Done' : '') }),
+              metaBadge),
             h('div', { class: 'pl-sess-acts' }, upBtn, dnBtn, rmBtn)));
         });
         card.appendChild(sessList);
@@ -1084,7 +1217,7 @@
       sched.forEach(function (entry) {
         entry.sessions.forEach(function (dNum) {
           if (!byDate[entry.date]) { byDate[entry.date] = []; }
-          byDate[entry.date].push({ module: m, day: dNum, focus: entry.focus || '' });
+          byDate[entry.date].push({ module: m, plan: p, day: dNum, focus: entry.focus || '', meta: sessionMetaOf(p, dNum) });
         });
       });
     });
@@ -1097,29 +1230,45 @@
     var dates = Object.keys(byDate).sort();
     var upcomingDates = dates.filter(function (dk) { return dk >= today; }).slice(0, 4);
     var overdueItems = [];
+    var missedItems = [];
     dates.forEach(function (dk) {
-      if (dk < today) {
-        byDate[dk].forEach(function (it) {
-          if (!A.isDone(it.day) && A.status(it.day) !== 'skipped') {
-            overdueItems.push(Object.assign({ date: dk }, it));
-          }
-        });
-      }
+      byDate[dk].forEach(function (it) {
+        if (isSessionMissed(it.plan, it.day)) {
+          missedItems.push(Object.assign({ date: dk }, it));
+        } else if (dk < today && !A.isDone(it.day) && A.status(it.day) !== 'skipped') {
+          overdueItems.push(Object.assign({ date: dk }, it));
+        }
+      });
     });
 
-    if (!upcomingDates.length && !overdueItems.length) { return null; }
+    if (!upcomingDates.length && !overdueItems.length && !missedItems.length) { return null; }
 
     var box = h('section', { class: 'card pl-agenda-card' },
       h('h3', { text: 'Planned lectures' }));
+
+    if (missedItems.length) {
+      box.appendChild(h('p', { class: 'pl-sub pl-missed-heading', text: 'Missed in Luma (' + missedItems.length + ') — tap to reschedule' }));
+      missedItems.forEach(function (it) {
+        var cardRow = h('div', { class: 'pl-next is-missed' },
+          h('a', { class: 'pl-next-link', href: '#today/' + it.day },
+            h('strong', { text: title(it.day) }),
+            h('span', { class: 'muted small', text: formatDateShort(it.date) + ' · ' + U.shortModule(it.module) + ' · Day ' + it.day })),
+          renderSlotAndMissed(it.plan, it.day, true));
+        box.appendChild(cardRow);
+      });
+    }
 
     if (byDate[today] && byDate[today].length) {
       var tDone = byDate[today].filter(function (x) { return A.isDone(x.day); }).length;
       box.appendChild(h('p', { class: 'pl-sub', text: 'Today · ' + formatDateShort(today) + ' (' + tDone + '/' + byDate[today].length + ' done)' }));
       byDate[today].forEach(function (it) {
-        var done = A.isDone(it.day), s = C.session(it.day);
-        box.appendChild(h('a', { class: 'pl-next' + (done ? ' is-done' : ''), href: '#today/' + it.day },
-          h('strong', { text: (done ? '✓ ' : '') + title(it.day) }),
-          h('span', { class: 'muted small', text: U.shortModule(it.module) + ' · Day ' + it.day + (s && s.time ? ' · ' + s.time : '') })));
+        var done = A.isDone(it.day), s = C.session(it.day), missed = isSessionMissed(it.plan, it.day);
+        var metaRow = renderSlotAndMissed(it.plan, it.day, true);
+        box.appendChild(h('div', { class: 'pl-next' + (done ? ' is-done' : '') + (missed ? ' is-missed' : '') },
+          h('a', { class: 'pl-next-link', href: '#today/' + it.day },
+            h('strong', { text: (done ? '✓ ' : '') + title(it.day) }),
+            h('span', { class: 'muted small', text: U.shortModule(it.module) + ' · Day ' + it.day + (s && s.time ? ' · ' + s.time : '') })),
+          metaRow));
       });
     } else {
       box.appendChild(h('p', { class: 'muted small', text: 'No lectures scheduled for today (' + formatDateShort(today) + ').' }));
@@ -1132,7 +1281,10 @@
         var list = byDate[dk];
         box.appendChild(h('div', { class: 'pl-up-row' },
           h('strong', { class: 'small', text: formatDateRelative(dk) + ' · ' + list.length + ' lecture' + (list.length === 1 ? '' : 's') }),
-          h('span', { class: 'muted small', text: list.map(function (x) { return 'Day ' + x.day + ' (' + shortText(title(x.day), 30) + ')'; }).join(' · ') })));
+          h('span', { class: 'muted small', text: list.map(function (x) {
+            var sl = formatLumaSlot(x.meta);
+            return 'Day ' + x.day + ' (' + shortText(title(x.day), 30) + (sl ? ' · ' + sl : '') + ')';
+          }).join(' · ') })));
       });
     }
 
@@ -1140,9 +1292,11 @@
       box.appendChild(h('details', { class: 'pl-det' },
         h('summary', { text: 'Carryover from earlier dates (' + overdueItems.length + ')' }),
         overdueItems.slice(0, 12).map(function (it) {
-          return h('a', { class: 'pl-next', href: '#today/' + it.day },
-            h('strong', { text: title(it.day) }),
-            h('span', { class: 'muted small', text: formatDateShort(it.date) + ' · ' + U.shortModule(it.module) + ' · Day ' + it.day }));
+          return h('div', { class: 'pl-next' },
+            h('a', { class: 'pl-next-link', href: '#today/' + it.day },
+              h('strong', { text: title(it.day) }),
+              h('span', { class: 'muted small', text: formatDateShort(it.date) + ' · ' + U.shortModule(it.module) + ' · Day ' + it.day })),
+            renderSlotAndMissed(it.plan, it.day, true));
         })));
     }
     return box;
@@ -1184,10 +1338,12 @@
     if (focusEntry && pending(days).length) {
       card.appendChild(h('p', { class: 'pl-sub', text: formatDateRelative(focusEntry.date) + ' (' + focusEntry.sessions.length + ' planned)' + (focusEntry.focus ? ' — ' + focusEntry.focus : '') }));
       focusEntry.sessions.forEach(function (d) {
-        var isD = A.isDone(d);
-        card.appendChild(h('a', { class: 'pl-next' + (isD ? ' is-done' : ''), href: '#today/' + d },
-          h('strong', { text: (isD ? '✓ ' : '') + title(d) }),
-          h('span', { class: 'muted small', text: 'Day ' + d + (isD ? ' · Completed' : ' · Open session') })));
+        var isD = A.isDone(d), missed = isSessionMissed(p, d);
+        card.appendChild(h('div', { class: 'pl-next' + (isD ? ' is-done' : '') + (missed ? ' is-missed' : '') },
+          h('a', { class: 'pl-next-link', href: '#today/' + d },
+            h('strong', { text: (isD ? '✓ ' : '') + title(d) }),
+            h('span', { class: 'muted small', text: 'Day ' + d + (isD ? ' · Completed' : ' · Open session') })),
+          renderSlotAndMissed(p, d, true)));
       });
     } else if (!pending(days).length) {
       card.appendChild(h('p', { class: 'done-line', text: 'Every session in this plan is finished.' }));
@@ -1202,8 +1358,10 @@
           h('strong', { text: 'Day ' + (idx + 1) + ' · ' + formatDateRelative(entry.date) + ' (' + dDone + '/' + entry.sessions.length + ')' }),
           entry.focus ? h('span', { class: 'muted small', text: entry.focus }) : null,
           entry.sessions.map(function (d) {
-            var isD = A.isDone(d);
-            return h('a', { class: 'pl-day-link small' + (isD ? ' is-done' : ''), href: '#today/' + d, text: (isD ? '✓ ' : '• ') + 'Day ' + d + ' — ' + title(d) });
+            var isD = A.isDone(d), sl = formatLumaSlot(sessionMetaOf(p, d)), missed = isSessionMissed(p, d);
+            return h('div', { class: 'pl-day-row' },
+              h('a', { class: 'pl-day-link small' + (isD ? ' is-done' : ''), href: '#today/' + d, text: (isD ? '✓ ' : '• ') + 'Day ' + d + ' — ' + title(d) + (sl ? ' · ◷ ' + sl : '') }),
+              missed ? renderSlotAndMissed(p, d, true) : null);
           }));
       })));
 

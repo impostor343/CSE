@@ -37,39 +37,103 @@
   };
   A.upcoming = function (n) { var out = [], d = A.nextIncomplete(); while (d && out.length < n) { out.push(d); d = A.nextIncomplete(d); } return out; };
   A.inProgressDays = function () { var o = []; for (var d = 1; d <= C.total; d++) { if (A.status(d) === 'in-progress') { o.push(d); } } return o; };
-  A.saveSession = function (d, patch) {
-    var cur = A.sessionState(d), rec = { day: d, status: cur.status, notes: cur.notes || '', whatDid: cur.whatDid || '', review: cur.review || '', remarks: cur.remarks || '', startedAt: cur.startedAt || null, updatedAt: now() };
+  var REVIEW_KEYS = ['review', 'writtenReview', 'rating', 'understandingRating', 'difficulty', 'keyTakeaways', 'whatWasLearned', 'needsRevision', 'goodThings', 'badThings', 'tagsCsv', 'checkStatus', 'reviewId'];
+  var NOTE_KEYS = ['notes', 'personalNotes', 'whatDid', 'remarks'];
+
+  A.saveSession = function (d, patch, opts) {
+    var cur = A.sessionState(d);
+    var rec = Object.assign({
+      day: d, status: 'not-started', notes: '', whatDid: '', review: '', remarks: '',
+      startedAt: null, updatedAt: now()
+    }, cur);
     Object.keys(patch).forEach(function (k) { rec[k] = patch[k]; });
-    if (rec.status === 'not-started' && !rec.notes && !rec.whatDid && !rec.review && !rec.remarks &&
-        !rec.checkStatus && !(rec.checkItems && rec.checkItems.length)) {
-      delete st.ss[d]; return S.del('sessionState', d);
+    rec.day = d;
+    rec.updatedAt = now();
+
+    // Keep Bytewise quick fields and structured Luma review fields aligned.
+    if (patch.needsRevision !== undefined && patch.checkStatus === undefined) {
+      rec.checkStatus = patch.needsRevision ? 'review' : (rec.checkStatus === 'review' ? 'ready' : rec.checkStatus);
+    } else if (patch.checkStatus !== undefined && patch.needsRevision === undefined) {
+      if (patch.checkStatus === 'review') { rec.needsRevision = true; }
+      else if (patch.checkStatus === 'ready') { rec.needsRevision = false; }
     }
-    st.ss[d] = rec; return S.put('sessionState', rec);
+    if (patch.personalNotes !== undefined && patch.notes === undefined) { rec.notes = patch.personalNotes; }
+    if (patch.notes !== undefined && patch.personalNotes === undefined) { rec.personalNotes = patch.notes; }
+    if (patch.writtenReview !== undefined && patch.review === undefined) { rec.review = patch.writtenReview; }
+    if (patch.review !== undefined && patch.writtenReview === undefined) { rec.writtenReview = patch.review; }
+
+    var hasRichReview = !!(
+      (typeof rec.rating === 'number' && isFinite(rec.rating) && rec.rating > 0) ||
+      (typeof rec.understandingRating === 'number' && isFinite(rec.understandingRating) && rec.understandingRating > 0) ||
+      rec.difficulty || rec.writtenReview || rec.keyTakeaways || rec.whatWasLearned ||
+      rec.needsRevision || rec.personalNotes || rec.goodThings || rec.badThings || rec.tagsCsv || rec.reviewId
+    );
+    var isEmpty = rec.status === 'not-started' && !rec.notes && !rec.whatDid && !rec.review && !rec.remarks &&
+      !rec.checkStatus && !(rec.checkItems && rec.checkItems.length) && !hasRichReview;
+
+    var isFromLuma = !!(opts && opts.origin === 'luma');
+    var p;
+    if (isEmpty) {
+      delete st.ss[d];
+      p = S.del('sessionState', d);
+    } else {
+      st.ss[d] = rec;
+      p = S.put('sessionState', rec);
+    }
+
+    if (!isFromLuma && window.LumaSync && typeof window.LumaSync.onReviewOrNoteSaved === 'function') {
+      var touchedReview = REVIEW_KEYS.some(function (k) { return patch[k] !== undefined; });
+      var touchedNote = NOTE_KEYS.some(function (k) { return patch[k] !== undefined; });
+      if (touchedReview || touchedNote) {
+        var evType = touchedReview ? 'SESSION_REVIEW_UPDATED' : 'SESSION_NOTE_UPDATED';
+        p = p.then(function () {
+          try { window.LumaSync.onReviewOrNoteSaved(d, rec, evType); } catch (syncErr) {}
+        });
+      }
+    }
+    return p;
   };
   A.start = function (d) { if (A.isDone(d)) { return Promise.resolve(); } var cur = A.sessionState(d); return A.saveSession(d, { status: 'in-progress', startedAt: cur.startedAt || now() }); };
   A.skip = function (d) { if (A.isDone(d)) { return Promise.resolve(); } return A.saveSession(d, { status: 'skipped' }); };
   A.unskip = function (d) { return A.saveSession(d, { status: 'not-started' }); };
-  A.markDone = function (d) {
+  A.markDone = function (d, opts) {
     if (busy[d]) { return busy[d]; }
     if (st.done[d]) { return Promise.resolve(st.done[d]); }
-    var t = new Date(), iso = t.toISOString();
-    var rec = { day: d, kind: 'session', completedAt: iso, localDate: U.key(iso), localTime: U.time(iso), reopenedAt: null };
+    var isFromLuma = !!(opts && opts.origin === 'luma');
+    var iso = (opts && opts.completedAt && typeof opts.completedAt === 'string') ? opts.completedAt : new Date().toISOString();
+    var localDate = (opts && opts.localDate && typeof opts.localDate === 'string') ? opts.localDate : U.key(iso);
+    var localTime = (opts && opts.localTime && typeof opts.localTime === 'string') ? opts.localTime : U.time(iso);
+    var rec = { day: d, kind: 'session', completedAt: iso, localDate: localDate, localTime: localTime, reopenedAt: null };
+    if (isFromLuma) { rec.sourceApp = 'io.github.impostor343.luma'; }
     busy[d] = S.completeWithMeta(d, rec).then(function (res) {
       var r = res.record, created = res.created;
       st.done[d] = r;
       if (!st.completions.some(function (c) { return c.id === r.id; })) { st.completions.push(r); }
-      if (created && window.LumaSync && typeof window.LumaSync.onCompleted === 'function') {
-        try { window.LumaSync.onCompleted(r); } catch (syncErr) {}
+      if (created && window.LumaSync) {
+        if (isFromLuma && typeof window.LumaSync.mirrorCompletionSilent === 'function') {
+          try { window.LumaSync.mirrorCompletionSilent(r); } catch (syncErr) {}
+        } else if (!isFromLuma && typeof window.LumaSync.onCompleted === 'function') {
+          try { window.LumaSync.onCompleted(r); } catch (syncErr) {}
+        }
       }
-      var s = st.ss[d]; if (s && (s.status === 'in-progress' || s.status === 'skipped')) { return A.saveSession(d, { status: 'not-started' }); }
+      var s = st.ss[d];
+      if (s && (s.status === 'in-progress' || s.status === 'skipped')) {
+        return A.saveSession(d, { status: 'not-started' }, isFromLuma ? { origin: 'luma' } : undefined);
+      }
     }).then(function () { delete busy[d]; }, function (e) { delete busy[d]; throw e; });
     return busy[d];
   };
-  A.reopen = function (d) {
-    var at = now(); return S.reopen(d, at).then(function (reopened) {
+  A.reopen = function (d, opts) {
+    var isFromLuma = !!(opts && opts.origin === 'luma');
+    var at = (opts && opts.reopenedAt && typeof opts.reopenedAt === 'string') ? opts.reopenedAt : now();
+    return S.reopen(d, at).then(function (reopened) {
       st.completions.forEach(function (c) { if (c.day === d && !c.reopenedAt) { c.reopenedAt = at; } }); delete st.done[d];
-      if (reopened && reopened.length && window.LumaSync && typeof window.LumaSync.onReopened === 'function') {
-        try { window.LumaSync.onReopened(reopened, at); } catch (syncErr) {}
+      if (reopened && reopened.length && window.LumaSync) {
+        if (isFromLuma && typeof window.LumaSync.mirrorReopenSilent === 'function') {
+          try { window.LumaSync.mirrorReopenSilent(reopened, at); } catch (syncErr) {}
+        } else if (!isFromLuma && typeof window.LumaSync.onReopened === 'function') {
+          try { window.LumaSync.onReopened(reopened, at); } catch (syncErr) {}
+        }
       }
     });
   };

@@ -71,11 +71,36 @@
 .cur .pl-day.is-today { background: var(--tint); padding: 8px 10px; border-radius: 10px; margin: 4px 0; }
 .cur .pl-day-link { color: var(--ink); text-decoration: none; padding: 2px 0; }
 .cur .pl-day-link.is-done { color: var(--accent-strong); }
-.cur .pl-next { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; margin: 6px 0; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; background: var(--bg); }
+.cur .pl-next { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 6px 0; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; background: var(--bg); }
 .cur .pl-next.is-done { border-color: var(--accent); background: var(--tint); }
+.cur .pl-next.is-missed { border-color: var(--orange); background: color-mix(in srgb, var(--orange) 7%, var(--bg)); }
+.cur .pl-next-link { display: flex; flex-direction: column; gap: 2px; color: var(--ink); text-decoration: none; }
+.cur .pl-missed-heading { color: var(--orange); }
+.cur .pl-day-row { display: flex; flex-direction: column; gap: 4px; padding: 2px 0; }
+.cur .pl-luma-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+.cur .pl-slot-pill { font-size: .76rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); }
+.cur .pl-missed-pill { font-size: .76rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: color-mix(in srgb, var(--orange) 15%, var(--bg)); border: 1px solid var(--orange); color: var(--orange); }
+.cur .pl-resched-btn { min-height: 32px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--accent-strong); background: var(--bg); color: var(--accent-strong); font: inherit; font-size: .78rem; font-weight: 600; cursor: pointer; }
 .cur .pl-up-row { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .cur .pl-up-row:last-child { border-bottom: 0; }
 .cur .pl-card-reason { margin-top: 10px; }
+
+/* Structured Luma v2 Session Review & Notes editor (SessionView + Home) */
+.luma-rev { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.luma-rev-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.luma-rev-pill { font-size: .78rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--tint); color: var(--accent-strong); border: 1px solid var(--line); }
+.luma-rev-pill.is-warn { background: color-mix(in srgb, var(--orange) 14%, var(--bg)); color: var(--orange); border-color: var(--orange); }
+.luma-rev-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.luma-rev-field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
+.luma-rev-field select, .luma-rev-field input[type="text"], .luma-rev-field textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-size: .9rem; }
+.luma-rev-field select, .luma-rev-field input[type="text"] { min-height: 40px; }
+.luma-rev-check { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: .9rem; color: var(--ink); cursor: pointer; }
+.luma-rev-check input { width: 20px; height: 20px; accent-color: var(--accent-strong); }
+.luma-rev-det { margin-top: 12px; border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; background: var(--surface); }
+.luma-rev-det summary { cursor: pointer; font-weight: 600; min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ink); }
+.luma-sync-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 10px 0; }
+.luma-sync-stat { padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); display: flex; flex-direction: column; gap: 2px; }
+.luma-sync-stat strong { font-size: .95rem; }
 
 /* six tabs in the bottom bar (Plans sits next to Calendar) */
 .tabbar { grid-template-columns: repeat(6, minmax(0, 1fr)); }

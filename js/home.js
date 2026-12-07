@@ -23,8 +23,13 @@
   function saveNotes(d, fields, status) {
     var patch = {};
     Object.keys(fields).forEach(function (k) { patch[k] = fields[k].value; });
+    if (patch.whatDid !== undefined) { patch.personalNotes = patch.whatDid; patch.notes = patch.whatDid; }
+    if (patch.review !== undefined) { patch.writtenReview = patch.review; }
+    if (patch.remarks !== undefined) { patch.badThings = patch.remarks; }
     A.saveSession(d, patch).then(function () {
-      status.textContent = 'Saved on this device';
+      status.textContent = (window.LumaSync && window.LumaSync.isNative())
+        ? 'Saved & queued for Luma'
+        : 'Saved on this device';
     }).catch(function (e) {
       status.textContent = 'Could not save: ' + ((e && e.message) || e);
     });
@@ -42,7 +47,9 @@
     ].forEach(function (item) {
       var label = h('label', { class: 'home-note-label' }, item[1]);
       var area = h('textarea', { class: 'home-note-input', rows: 3, placeholder: item[2], 'aria-label': item[1] });
-      area.value = saved[item[0]] || (item[0] === 'whatDid' ? (saved.notes || '') : '');
+      var fallback = item[0] === 'whatDid' ? (saved.personalNotes || saved.notes || '')
+        : (item[0] === 'review' ? (saved.writtenReview || '') : (saved.badThings || ''));
+      area.value = saved[item[0]] || fallback;
       label.appendChild(area);
       section.appendChild(label);
       fields[item[0]] = area;
@@ -56,6 +63,22 @@
     });
     section.appendChild(save);
     section.appendChild(state);
+
+    if (V && typeof V.reviewEditor === 'function') {
+      var hasRev = V.hasStructuredReview && V.hasStructuredReview(saved);
+      var sumBits = [];
+      if (typeof saved.rating === 'number' && isFinite(saved.rating)) { sumBits.push('★ ' + saved.rating + '/5'); }
+      if (typeof saved.understandingRating === 'number' && isFinite(saved.understandingRating)) { sumBits.push('Understanding ' + saved.understandingRating + '/5'); }
+      if (saved.difficulty) { sumBits.push(saved.difficulty); }
+      if (saved.needsRevision || saved.checkStatus === 'review') { sumBits.push('Needs revision'); }
+      var det = h('details', { class: 'luma-rev-det' },
+        h('summary', {},
+          h('span', { text: 'Structured session review (Luma sync)' }),
+          sumBits.length ? h('span', { class: 'muted small', text: sumBits.join(' · ') }) : null),
+        V.reviewEditor(d, { compact: true }));
+      if (hasRev) { det.open = true; }
+      section.appendChild(det);
+    }
     return section;
   }
 
