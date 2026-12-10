@@ -2,7 +2,7 @@ name: Build Android APK
 
 # How to run it:
 # GitHub repo > Actions > "Build Android APK" > Run workflow.
-# - build_type = debug   : builds Bytewise-debug.apk signed with android-build/debug.keystore
+# - build_type = debug   : builds Bytewise-debug.apk signed with debug.keystore (decoded from debug.keystore.base64)
 # - build_type = release : builds Bytewise-release.apk signed with your shared Bytewise/Luma release keystore from GitHub Secrets
 on:
   workflow_dispatch:
@@ -24,53 +24,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Install dependencies
-        run: npm install
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Copy website into www/
-        run: npm run prepare-web
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
 
-      - name: Create the Android project
+      - name: Set build version number
         run: |
-          npx cap add android
-          npx cap sync android
+          VERSION_CODE=$((20 + ${{ github.run_number }}))
+          sed -i -E "s/versionCode = [0-9]+/versionCode = ${VERSION_CODE}/; s/versionName = \"[^\"]+\"/versionName = \"2.0.${{ github.run_number }}\"/" app/build.gradle.kts
 
-      - name: Add home-screen widgets and the Back-button/widget bridge
-        run: python3 android-build/add_widgets.py
-
-      - name: Add offline Bytewise -> Luma sync bridge and read-only ContentProvider
-        run: python3 android-build/add_luma_sync.py
-
-      - name: Configure shared release signing hook
-        run: python3 android-build/configure_signing.py
-
-      - name: Set version number and app icon
+      - name: Decode fixed debug keystore (for consistent debug installs)
+        if: ${{ (inputs.build_type || 'debug') != 'release' }}
         run: |
-          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.${{ github.run_number }}\"/" android/app/build.gradle
-          pip install pillow
-          python3 android-build/make_icons.py
-
-      - name: Use the fixed debug signing key (for debug builds)
-        if: ${{ inputs.build_type != 'release' }}
-        run: |
-          mkdir -p ~/.android
-          cp android-build/debug.keystore ~/.android/debug.keystore
+          if [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+            chmod 600 debug.keystore
+          fi
 
       - name: Build Debug APK
-        if: ${{ inputs.build_type != 'release' }}
-        working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        if: ${{ (inputs.build_type || 'debug') != 'release' }}
+        run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Decode shared release keystore into temporary runner directory
         if: ${{ inputs.build_type == 'release' }}
@@ -78,47 +62,53 @@ jobs:
           SHARED_RELEASE_KEYSTORE_B64: ${{ secrets.SHARED_RELEASE_KEYSTORE_B64 }}
         run: |
           if [ -z "$SHARED_RELEASE_KEYSTORE_B64" ]; then
-            echo "Missing GitHub Secret SHARED_RELEASE_KEYSTORE_B64" >&2
+            echo "Missing GitHub Secret SHARED_RELEASE_KEYSTORE_B64. Select build_type=debug or configure the shared release keystore secrets." >&2
             exit 1
           fi
-          printf '%s' "$SHARED_RELEASE_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/shared-release.keystore"
+          printf '%s' "$SHARED_RELEASE_KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$RUNNER_TEMP/shared-release.keystore"
           chmod 600 "$RUNNER_TEMP/shared-release.keystore"
 
       - name: Build Release APK (shared Bytewise + Luma signing key)
         if: ${{ inputs.build_type == 'release' }}
-        working-directory: android
         env:
           SHARED_RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/shared-release.keystore
           SHARED_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.SHARED_RELEASE_KEYSTORE_PASSWORD }}
           SHARED_RELEASE_KEY_ALIAS: ${{ secrets.SHARED_RELEASE_KEY_ALIAS }}
           SHARED_RELEASE_KEY_PASSWORD: ${{ secrets.SHARED_RELEASE_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon
+        run: ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Wipe temporary release keystore
+      - name: Wipe temporary keystores
         if: always()
-        run: rm -f "$RUNNER_TEMP/shared-release.keystore"
+        run: |
+          rm -f "$RUNNER_TEMP/shared-release.keystore"
+          rm -f debug.keystore
 
       - name: Name the APK file
         run: |
-          if [ "${{ inputs.build_type }}" = "release" ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk Bytewise-release.apk
+          BUILD_TYPE="${{ inputs.build_type || 'debug' }}"
+          if [ "$BUILD_TYPE" = "release" ]; then
+            cp app/build/outputs/apk/release/app-release.apk Bytewise-release.apk
             echo "APK_FILE=Bytewise-release.apk" >> "$GITHUB_ENV"
           else
-            cp android/app/build/outputs/apk/debug/app-debug.apk Bytewise-debug.apk
+            cp app/build/outputs/apk/debug/app-debug.apk Bytewise-debug.apk
             echo "APK_FILE=Bytewise-debug.apk" >> "$GITHUB_ENV"
           fi
+          echo "BUILD_TYPE=$BUILD_TYPE" >> "$GITHUB_ENV"
 
-      - name: Keep a copy as a workflow download
+      - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Bytewise-${{ inputs.build_type }}-apk
+          name: Bytewise-${{ env.BUILD_TYPE }}-apk
           path: ${{ env.APK_FILE }}
 
-      - name: Publish to Releases
+      - name: Publish to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "apk-${{ inputs.build_type }}-${{ github.run_number }}" "${{ env.APK_FILE }}" \
-            --title "Bytewise ${{ inputs.build_type }} APK #${{ github.run_number }}" \
-            --notes "Android ${{ inputs.build_type }} build ${{ github.run_number }} (offline Luma sync ready)."
-
+          TAG="apk-${{ env.BUILD_TYPE }}-${{ github.run_number }}"
+          if [ "${{ github.run_attempt }}" != "1" ]; then
+            TAG="${TAG}-r${{ github.run_attempt }}"
+          fi
+          gh release create "$TAG" "${{ env.APK_FILE }}" \
+            --title "Bytewise ${{ env.BUILD_TYPE }} APK #${{ github.run_number }}" \
+            --notes "Native Kotlin/Compose Android ${{ env.BUILD_TYPE }} build #${{ github.run_number }} (offline Luma sync ready)."

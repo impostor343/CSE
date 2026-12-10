@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountTree
@@ -19,7 +21,6 @@ import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
@@ -35,7 +36,6 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -110,8 +110,8 @@ object BytewiseIconsAndColors {
         "list", "array" -> Icons.AutoMirrored.Filled.FormatListBulleted
         "file", "io", "docs" -> Icons.Default.Description
         "search", "debug" -> Icons.Default.Search
-        "book", "study" -> Icons.Default.MenuBook
-        else -> Icons.Default.MenuBook
+        "book", "study" -> Icons.AutoMirrored.Filled.MenuBook
+        else -> Icons.AutoMirrored.Filled.MenuBook
     }
 
     /**
@@ -174,7 +174,7 @@ object BytewiseIconsAndColors {
             "inventory" in n || "warehouse" in n || "stock" in n -> Icons.Default.Inventory2
             "task" in n || "todo" in n || "tracker" in n -> Icons.Default.TaskAlt
             "android" in n || "semester" in n || "planner" in n || "mobile" in n -> Icons.Default.Android
-            "chat" in n || "messag" in n || "social" in n -> Icons.Default.Chat
+            "chat" in n || "messag" in n || "social" in n -> Icons.AutoMirrored.Filled.Chat
             "commerce" in n || "shop" in n || "store" in n || "order" in n -> Icons.Default.ShoppingCart
             "api" in n || "rest" in n || "gateway" in n -> Icons.Default.Api
             "cloud" in n || "deploy" in n || "docker" in n || "ci" in n -> Icons.Default.Cloud

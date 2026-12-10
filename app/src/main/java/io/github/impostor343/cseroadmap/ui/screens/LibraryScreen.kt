@@ -21,13 +21,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -207,7 +207,7 @@ fun LibraryScreen(
                 if (filteredBooks.isEmpty()) {
                     item {
                         EmptyStateCard(
-                            icon = Icons.Default.MenuBook,
+                            icon = Icons.AutoMirrored.Filled.MenuBook,
                             title = "No books found",
                             subtitle = "Adjust your search or toggle Hide completed items."
                         )
@@ -345,7 +345,7 @@ fun LibraryScreen(
                                 val link = book.pdf.ifBlank { book.url }
                                 if (link.isNotBlank()) {
                                     CompactIconPillButton(
-                                        icon = Icons.Default.OpenInNew,
+                                        icon = Icons.AutoMirrored.Filled.OpenInNew,
                                         contentDescription = "Open link",
                                         onClick = { openExternalUrl(link) }
                                     )
@@ -379,7 +379,7 @@ fun LibraryScreen(
                                     )
                                 }
                                 Icon(
-                                    imageVector = Icons.Default.OpenInNew,
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = "Open resource",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)

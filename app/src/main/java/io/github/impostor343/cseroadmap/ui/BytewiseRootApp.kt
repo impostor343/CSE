@@ -22,15 +22,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -98,7 +98,7 @@ fun BytewiseRootApp(
             DockDestination("plan", "Plan", Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth),
             DockDestination("practice", "Practice", Icons.Filled.Quiz, Icons.Outlined.Quiz),
             DockDestination("progress", "Progress", Icons.Filled.BarChart, Icons.Outlined.BarChart),
-            DockDestination("library", "Library", Icons.Filled.MenuBook, Icons.Outlined.MenuBook)
+            DockDestination("library", "Library", Icons.AutoMirrored.Filled.MenuBook, Icons.AutoMirrored.Outlined.MenuBook)
         )
     }
 
