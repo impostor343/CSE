@@ -1,0 +1,8 @@
+{
+  "name": "Bytewise",
+  "description": "Personal CSE learning roadmap with architectural minimalist Compose UI, manual and AI study planning, hold/skip learning freedom, practice bank, widgets, and offline two-way Luma sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

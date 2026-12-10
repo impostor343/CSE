@@ -1,0 +1,2 @@
+-keep class io.github.impostor343.cseroadmap.sync.** { *; }
+-keep class io.github.impostor343.cseroadmap.widget.** { *; }

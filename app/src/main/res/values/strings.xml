@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bytewise</string>
+    <string name="widget_next_label">Bytewise Next Session</string>
+    <string name="widget_progress_label">Bytewise Progress &amp; Streak</string>
+    <string name="widget_today_plan_label">Bytewise Today\'s Plan</string>
+</resources>
