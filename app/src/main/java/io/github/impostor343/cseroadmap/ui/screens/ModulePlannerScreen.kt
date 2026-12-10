@@ -241,7 +241,7 @@ fun ModulePlannerScreen(
 
         if (modeTab == 0) {
             LazyColumn(
-                contentPadding = PaddingValues(bottom = 100.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Auto-Distribution Controls Card
@@ -394,8 +394,10 @@ fun ModulePlannerScreen(
                                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(13.dp))
                                             Spacer(modifier = Modifier.width(3.dp))
                                             Text(
-                                                text = "D${s.day}",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono)
+                                                text = TitleShortener.shorten(s.title, 26),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -447,7 +449,7 @@ fun ModulePlannerScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "D$day · ${TitleShortener.shorten(s?.title ?: "Session $day", 48)}",
+                                    text = TitleShortener.shorten(s?.title ?: "Session", 52),
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -466,7 +468,7 @@ fun ModulePlannerScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Delete,
-                                            contentDescription = "Remove Day $day",
+                                            contentDescription = "Remove session",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -480,7 +482,7 @@ fun ModulePlannerScreen(
         } else {
             // AI Prompt & JSON Tab
             LazyColumn(
-                contentPadding = PaddingValues(bottom = 100.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {

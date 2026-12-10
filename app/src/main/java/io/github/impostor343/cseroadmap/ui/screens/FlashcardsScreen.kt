@@ -130,7 +130,7 @@ fun FlashcardsScreen(
                             sourceType = "session",
                             day = s.day,
                             moduleId = s.moduleId,
-                            badge = "Day ${s.day} · Exit Check",
+                            badge = "${s.moduleName} · Exit Check",
                             front = "Explain: ${TitleShortener.shorten(s.title, 90)}",
                             back = buildString {
                                 if (!st?.summary.isNullOrBlank()) appendLine("Your summary: ${st?.summary}")
@@ -162,7 +162,7 @@ fun FlashcardsScreen(
                         sourceType = "session",
                         day = rev.day,
                         moduleId = rev.session.moduleId,
-                        badge = "Day ${rev.day} · ${rev.reason}",
+                        badge = "${rev.session.moduleName} · ${rev.reason}",
                         front = rev.session.title,
                         back = buildString {
                             if (!st?.summary.isNullOrBlank()) appendLine(st?.summary)
@@ -186,7 +186,7 @@ fun FlashcardsScreen(
                             sourceType = "session",
                             day = rec.day,
                             moduleId = s.moduleId,
-                            badge = "My Notes · Day ${rec.day}",
+                            badge = "My Notes · ${s.moduleName}",
                             front = s.title,
                             back = buildString {
                                 if (rec.summary.isNotBlank()) appendLine("Summary: ${rec.summary}")

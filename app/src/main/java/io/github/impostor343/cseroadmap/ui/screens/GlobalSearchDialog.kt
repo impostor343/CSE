@@ -140,7 +140,7 @@ fun GlobalSearchScreen(
 
         if (q.length < 2) {
             LazyColumn(
-                contentPadding = PaddingValues(bottom = 80.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (uiState.pinnedDays.isNotEmpty()) {
@@ -169,7 +169,7 @@ fun GlobalSearchScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Day $d · ${TitleShortener.shorten(s.title, 48)}",
+                                            text = TitleShortener.shorten(s.title, 52),
                                             style = MaterialTheme.typography.titleSmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -200,11 +200,11 @@ fun GlobalSearchScreen(
             EmptyStateCard(
                 icon = Icons.Default.Search,
                 title = "No matches found",
-                subtitle = "Try a module name, topic keyword, or session day number."
+                subtitle = "Try a module name, topic keyword, or session title."
             )
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(bottom = 80.dp),
+                contentPadding = PaddingValues(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (matchedModules.isNotEmpty()) {
@@ -234,7 +234,7 @@ fun GlobalSearchScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(mod.name, style = MaterialTheme.typography.titleSmall)
                                         Text(
-                                            text = "${mod.phase} · Days ${mod.startDay}–${mod.endDay}",
+                                            text = "${mod.phase} · $total sessions",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -271,9 +271,11 @@ fun GlobalSearchScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "DAY ${s.day}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontWeight = FontWeight.Bold),
-                                        color = visual.accent
+                                        text = s.topicName.ifBlank { s.moduleName },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = visual.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 StatusBadgeForSession(st)

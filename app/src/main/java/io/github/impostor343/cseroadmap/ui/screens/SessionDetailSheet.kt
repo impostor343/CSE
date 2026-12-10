@@ -154,7 +154,7 @@ fun SessionDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -184,12 +184,13 @@ fun SessionDetailScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "DAY ${session.day} · ${session.id}",
+                            text = session.phase.ifBlank { session.topicName.ifBlank { session.moduleId } },
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = mono,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = visual.accent
+                            color = visual.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = session.moduleName,
@@ -565,7 +566,7 @@ fun SessionDetailScreen(
 
     if (showHoldDialog) {
         HoldReasonDialog(
-            title = "Put Day $day On Hold",
+            title = "Put Session On Hold",
             initialReason = stateRec?.holdReason.orEmpty(),
             onDismiss = { showHoldDialog = false },
             onConfirm = { reason ->
@@ -723,7 +724,7 @@ fun FocusTimerCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = timer.completedBanner ?: if (loggedMin > 0) "Logged ${DateUtils.formatMinutes(loggedMin)} on Day $day" else "Event-driven timer · zero idle drain",
+                text = timer.completedBanner ?: if (loggedMin > 0) "Logged ${DateUtils.formatMinutes(loggedMin)} on this session" else "Event-driven timer · zero idle drain",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
@@ -843,7 +844,7 @@ fun QuickScheduleDateDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text("Plan Day $day", style = MaterialTheme.typography.titleLarge) },
+        title = { Text("Schedule Session", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -900,7 +901,7 @@ fun QuickScheduleDateDialog(
                 OutlinedTextField(
                     value = focusNote,
                     onValueChange = { focusNote = it },
-                    label = { Text("Day focus note (optional)") },
+                    label = { Text("Study focus note (optional)") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()

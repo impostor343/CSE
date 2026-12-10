@@ -17,12 +17,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -32,11 +28,10 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Swipe
-import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,19 +44,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
 import io.github.impostor343.cseroadmap.data.BytewiseUiState
 import io.github.impostor343.cseroadmap.data.ModuleItem
 import io.github.impostor343.cseroadmap.data.ModuleTopicStatus
@@ -86,11 +77,11 @@ import io.github.impostor343.cseroadmap.ui.components.TonalButton
 import io.github.impostor343.cseroadmap.ui.components.rememberModuleVisual
 import io.github.impostor343.cseroadmap.ui.components.rememberProjectVisual
 import io.github.impostor343.cseroadmap.ui.theme.LocalMonoFontFamily
-import io.github.impostor343.cseroadmap.ui.theme.LocalReducedMotion
 import io.github.impostor343.cseroadmap.ui.theme.PrecisionAccents
-import kotlinx.coroutines.launch
-import kotlin.math.abs
 
+/**
+ * Modules Tab: Vertical scroll for modules, with always-ready horizontal scroll for sessions inside each module.
+ */
 @Composable
 internal fun ModulesHomeTab(
     uiState: BytewiseUiState,
@@ -102,11 +93,8 @@ internal fun ModulesHomeTab(
     onSetModuleStatus: (String, ModuleTopicStatus, String) -> Unit
 ) {
     var filterIdx by rememberSaveable { mutableIntStateOf(0) } // 0 Active, 1 On Hold, 2 Skipped, 3 All
-    var deckMode by rememberSaveable { mutableStateOf(true) } // Swipeable Deck vs List
     var expandedId by remember { mutableStateOf<String?>(null) }
     var holdDialogModule by remember { mutableStateOf<ModuleItem?>(null) }
-    val reducedMotion = LocalReducedMotion.current
-    val scope = rememberCoroutineScope()
 
     val filtered = remember(uiState.curriculum.modules, uiState.moduleStates, filterIdx) {
         uiState.curriculum.modules.filter { mod ->
@@ -121,36 +109,25 @@ internal fun ModulesHomeTab(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.testTag("modules_vertical_list")
     ) {
-        // Filter + Deck/List Mode Toggle
         item {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 RecessedSegmentedControl(
                     options = listOf("Active", "On Hold", "Skipped", "All"),
                     selectedIndex = filterIdx,
                     onSelect = { filterIdx = it }
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${filtered.size} modules · Swipe cards or scroll sessions",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    DeckListModeToggle(
-                        isDeck = deckMode,
-                        onToggle = { deckMode = it },
-                        testTag = "modules_view_mode_toggle"
-                    )
-                }
+                Text(
+                    text = "${filtered.size} modules · Scroll vertically for modules, horizontally for sessions",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -158,115 +135,19 @@ internal fun ModulesHomeTab(
             item {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                     EmptyStateCard(
-                        icon = Icons.Default.ViewCarousel,
+                        icon = Icons.Default.Layers,
                         title = "No modules in this filter",
                         subtitle = "Switch filters above to explore all ${uiState.curriculum.modules.size} curriculum modules."
                     )
                 }
             }
-        } else if (deckMode) {
-            // Swipeable Horizontal Module Card Deck
-            item(key = "modules_deck_$filterIdx") {
-                val pagerState = rememberPagerState(initialPage = 0, pageCount = { filtered.size })
-
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Quick horizontal jump strip of module badges
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        itemsIndexed(filtered, key = { _, m -> "mchip_${m.id}" }) { index, mod ->
-                            val selected = index == pagerState.currentPage
-                            val visual = rememberModuleVisual(mod.id, uiState.curriculum)
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .clickable {
-                                        scope.launch {
-                                            if (reducedMotion) pagerState.scrollToPage(index)
-                                            else pagerState.animateScrollToPage(index)
-                                        }
-                                    },
-                                shape = RoundedCornerShape(11.dp),
-                                color = if (selected) visual.accent else visual.cardSurface,
-                                border = BorderStroke(
-                                    0.8.dp,
-                                    if (selected) visual.accent else visual.cardBorder
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = visual.icon,
-                                        contentDescription = null,
-                                        tint = if (selected) Color.White else visual.accent,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = mod.id,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalPager(
-                        state = pagerState,
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        pageSpacing = 10.dp,
-                        beyondViewportPageCount = 1,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("modules_deck_pager")
-                    ) { page ->
-                        val mod = filtered[page]
-                        val offset = abs(pagerState.getOffsetDistanceInPages(page)).coerceIn(0f, 1f)
-                        val cardModifier = if (reducedMotion) {
-                            Modifier.fillMaxWidth()
-                        } else {
-                            Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    val s = lerp(1f, 0.955f, offset)
-                                    scaleX = s
-                                    scaleY = s
-                                    alpha = lerp(1f, 0.80f, offset)
-                                }
-                        }
-                        ModuleRichCard(
-                            mod = mod,
-                            uiState = uiState,
-                            expanded = true,
-                            isDeckCard = true,
-                            deckIndexText = "${page + 1} / ${filtered.size}",
-                            modifier = cardModifier,
-                            onToggleExpand = {},
-                            onOpenModuleDetail = { onOpenModuleDetail(mod.id) },
-                            onOpenModulePlanner = { onOpenModulePlanner(mod.id) },
-                            onOpenSessionDetail = onOpenSessionDetail,
-                            onSelectDay = onSelectDay,
-                            onMarkDone = onMarkDone,
-                            onHoldModule = { holdDialogModule = mod },
-                            onSetModuleStatus = { st, r -> onSetModuleStatus(mod.id, st, r) }
-                        )
-                    }
-                }
-            }
         } else {
-            // Vertical List Mode (still with horizontally scrollable rich session cards inside every module!)
             items(filtered, key = { it.id }) { mod ->
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    ModuleRichCard(
+                    ModuleVerticalRowCard(
                         mod = mod,
                         uiState = uiState,
                         expanded = expandedId == mod.id,
-                        isDeckCard = false,
-                        deckIndexText = null,
                         onToggleExpand = { expandedId = if (expandedId == mod.id) null else mod.id },
                         onOpenModuleDetail = { onOpenModuleDetail(mod.id) },
                         onOpenModulePlanner = { onOpenModulePlanner(mod.id) },
@@ -295,13 +176,10 @@ internal fun ModulesHomeTab(
 }
 
 @Composable
-private fun ModuleRichCard(
+private fun ModuleVerticalRowCard(
     mod: ModuleItem,
     uiState: BytewiseUiState,
     expanded: Boolean,
-    isDeckCard: Boolean,
-    deckIndexText: String?,
-    modifier: Modifier = Modifier,
     onToggleExpand: () -> Unit,
     onOpenModuleDetail: () -> Unit,
     onOpenModulePlanner: () -> Unit,
@@ -321,12 +199,14 @@ private fun ModuleRichCard(
 
     TintedArchitecturalCard(
         visual = visual,
-        onClick = if (isDeckCard) null else onToggleExpand,
-        contentPadding = PaddingValues(15.dp),
-        modifier = modifier
+        contentPadding = PaddingValues(14.dp)
     ) {
+        // Clickable Header (toggles extra module controls)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleExpand),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -338,20 +218,19 @@ private fun ModuleRichCard(
                     icon = visual.icon,
                     accent = visual.accent,
                     contentDescription = "${mod.name} icon",
-                    size = 42.dp,
-                    iconSize = 21.dp,
-                    cornerRadius = 13.dp
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    cornerRadius = 12.dp
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "${mod.id} · ${mod.phase}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontWeight = FontWeight.Bold),
+                        text = mod.phase,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = visual.accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = mod.name,
                         style = MaterialTheme.typography.titleMedium,
@@ -360,7 +239,7 @@ private fun ModuleRichCard(
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (mStatus == ModuleTopicStatus.ON_HOLD) {
                     PillBadge(text = "On Hold", color = PrecisionAccents.WarmOrange)
@@ -368,47 +247,22 @@ private fun ModuleRichCard(
                     PillBadge(text = "Skipped", color = PrecisionAccents.NeutralGrey)
                 } else if (hasPlan) {
                     PillBadge(text = "Planned", color = PrecisionAccents.Violet)
-                } else if (deckIndexText != null) {
-                    PillBadge(text = deckIndexText, color = visual.accent)
-                }
-                if (!isDeckCard) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = "Expand module",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    Text(
+                        text = "$done/$total",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono, fontWeight = FontWeight.Bold),
+                        color = visual.accent
                     )
                 }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = "Module options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
-        if (mod.overview.isNotBlank() && (isDeckCard || expanded)) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = mod.overview,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "Days ${mod.startDay}–${mod.endDay} · ${modSessions.size} sessions",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "$done / $total done",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontWeight = FontWeight.SemiBold),
-                color = visual.accent
-            )
-        }
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         ThinProgressBar(
             progress = prog,
             color = if (mStatus == ModuleTopicStatus.ON_HOLD) PrecisionAccents.WarmOrange else visual.accent
@@ -423,35 +277,42 @@ private fun ModuleRichCard(
             )
         }
 
-        // Always show horizontally scrollable session mini-cards inside Deck cards or Expanded list cards
-        AnimatedVisibility(visible = isDeckCard || expanded) {
-            Column(modifier = Modifier.padding(top = 12.dp)) {
-                Text(
-                    text = "SESSIONS — SCROLL HORIZONTALLY",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = visual.accent
-                )
-                Spacer(modifier = Modifier.height(7.dp))
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("module_sessions_row_${mod.id}")
-                ) {
-                    items(modSessions, key = { it.day }) { s ->
-                        HorizontalSessionMiniCard(
-                            session = s,
-                            uiState = uiState,
-                            visual = visual,
-                            onOpen = {
-                                onSelectDay(s.day)
-                                onOpenSessionDetail(s.day)
-                            },
-                            onQuickDone = { onMarkDone(s.day) }
-                        )
-                    }
+        // Always visible horizontally scrollable Sessions row inside every Module card
+        if (modSessions.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("module_sessions_row_${mod.id}")
+            ) {
+                items(modSessions, key = { it.day }) { s ->
+                    HorizontalSessionMiniCard(
+                        session = s,
+                        uiState = uiState,
+                        visual = visual,
+                        onOpen = {
+                            onSelectDay(s.day)
+                            onOpenSessionDetail(s.day)
+                        },
+                        onQuickDone = { onMarkDone(s.day) }
+                    )
                 }
+            }
+        }
 
-                ArchitecturalDivider(verticalPadding = 12.dp)
-
+        // Quick Topics + Plan bar + expandable Hold/Skip controls
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.padding(top = 10.dp)) {
+                if (mod.overview.isNotBlank()) {
+                    Text(
+                        text = mod.overview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                ArchitecturalDivider(verticalPadding = 8.dp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -511,7 +372,7 @@ private fun ModuleRichCard(
 }
 
 @Composable
-private fun HorizontalSessionMiniCard(
+internal fun HorizontalSessionMiniCard(
     session: SessionItem,
     uiState: BytewiseUiState,
     visual: CategoryVisual,
@@ -521,12 +382,11 @@ private fun HorizontalSessionMiniCard(
     val st = uiState.effectiveSessionStatus(session.day)
     val done = st == SessionStatus.COMPLETED
     val pinned = uiState.isDayPinned(session.day)
-    val mono = LocalMonoFontFamily.current
     val statusColor = BytewiseIconsAndColors.statusAccent(st, visual.accent)
 
     Surface(
         modifier = Modifier
-            .width(178.dp)
+            .width(184.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onOpen),
         shape = RoundedCornerShape(14.dp),
@@ -544,16 +404,17 @@ private fun HorizontalSessionMiniCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     StatusDot(color = statusColor, size = 7.dp)
                     Text(
-                        text = "Day ${session.day}",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = mono,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = statusColor
+                        text = session.topicName.ifBlank { session.moduleName },
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = statusColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (pinned) {
                         Icon(
@@ -564,6 +425,7 @@ private fun HorizontalSessionMiniCard(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.width(4.dp))
                 if (!done) {
                     Surface(
                         modifier = Modifier
@@ -577,7 +439,7 @@ private fun HorizontalSessionMiniCard(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.Check,
-                                contentDescription = "Mark Day ${session.day} done",
+                                contentDescription = "Mark session done",
                                 tint = PrecisionAccents.Emerald,
                                 modifier = Modifier.size(14.dp)
                             )
@@ -595,24 +457,29 @@ private fun HorizontalSessionMiniCard(
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = TitleShortener.shorten(session.title, 44),
+                text = TitleShortener.shorten(session.title, 46),
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = session.estimatedTime.ifBlank { session.topicName },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (session.estimatedTime.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = session.estimatedTime,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
 
+/**
+ * Projects Tab: Vertical scroll for projects, with always-ready horizontal scroll for versions inside each project.
+ */
 @Composable
 internal fun ProjectsHomeTab(
     uiState: BytewiseUiState,
@@ -629,12 +496,9 @@ internal fun ProjectsHomeTab(
     }
 
     var selectedTier by rememberSaveable { mutableStateOf("All") }
-    var deckMode by rememberSaveable { mutableStateOf(true) }
     var expandedId by remember { mutableStateOf<String?>(null) }
     var editingProject by remember { mutableStateOf<ProjectItem?>(null) }
     var logDialogProject by remember { mutableStateOf<ProjectItem?>(null) }
-    val reducedMotion = LocalReducedMotion.current
-    val scope = rememberCoroutineScope()
 
     val filtered = remember(allProjects, selectedTier) {
         if (selectedTier == "All") allProjects
@@ -642,12 +506,13 @@ internal fun ProjectsHomeTab(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.testTag("projects_vertical_list")
     ) {
-        // Tier Filter Strip + Deck/List Mode Toggle
+        // Tier Filter Strip
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -674,24 +539,12 @@ internal fun ProjectsHomeTab(
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${filtered.size} portfolio projects · Swipe or scroll versions",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    DeckListModeToggle(
-                        isDeck = deckMode,
-                        onToggle = { deckMode = it },
-                        testTag = "projects_view_mode_toggle"
-                    )
-                }
+                Text(
+                    text = "${filtered.size} projects · Scroll vertically for projects, horizontally for versions",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
             }
         }
 
@@ -705,95 +558,6 @@ internal fun ProjectsHomeTab(
                     )
                 }
             }
-        } else if (deckMode) {
-            item(key = "projects_deck_$selectedTier") {
-                val pagerState = rememberPagerState(initialPage = 0, pageCount = { filtered.size })
-
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Horizontal Project Icon Strip
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        itemsIndexed(filtered, key = { _, p -> "pchip_${p.id}" }) { idx, proj ->
-                            val selected = idx == pagerState.currentPage
-                            val visual = rememberProjectVisual(proj, indexById[proj.id] ?: idx)
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .clickable {
-                                        scope.launch {
-                                            if (reducedMotion) pagerState.scrollToPage(idx)
-                                            else pagerState.animateScrollToPage(idx)
-                                        }
-                                    },
-                                shape = RoundedCornerShape(11.dp),
-                                color = if (selected) visual.accent else visual.cardSurface,
-                                border = BorderStroke(
-                                    0.8.dp,
-                                    if (selected) visual.accent else visual.cardBorder
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = visual.icon,
-                                        contentDescription = null,
-                                        tint = if (selected) Color.White else visual.accent,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = TitleShortener.shorten(proj.name, 16),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalPager(
-                        state = pagerState,
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        pageSpacing = 10.dp,
-                        beyondViewportPageCount = 1,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("projects_deck_pager")
-                    ) { page ->
-                        val proj = filtered[page]
-                        val offset = abs(pagerState.getOffsetDistanceInPages(page)).coerceIn(0f, 1f)
-                        val cardModifier = if (reducedMotion) {
-                            Modifier.fillMaxWidth()
-                        } else {
-                            Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    val s = lerp(1f, 0.955f, offset)
-                                    scaleX = s
-                                    scaleY = s
-                                    alpha = lerp(1f, 0.80f, offset)
-                                }
-                        }
-                        ProjectRichCard(
-                            proj = proj,
-                            globalIndex = indexById[proj.id] ?: page,
-                            uiState = uiState,
-                            expanded = true,
-                            isDeckCard = true,
-                            deckIndexText = "${page + 1} / ${filtered.size}",
-                            modifier = cardModifier,
-                            onToggleExpand = {},
-                            onToggleMilestone = { vid -> onToggleProjectMilestone(proj.id, vid) },
-                            onEditProject = { editingProject = proj },
-                            onAddLog = { logDialogProject = proj }
-                        )
-                    }
-                }
-            }
         } else {
             val grouped = filtered.groupBy { it.tier.ifBlank { "Core" } }
             grouped.forEach { (tier, tierProjects) ->
@@ -804,13 +568,11 @@ internal fun ProjectsHomeTab(
                 }
                 items(tierProjects, key = { it.id }) { proj ->
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        ProjectRichCard(
+                        ProjectVerticalRowCard(
                             proj = proj,
                             globalIndex = indexById[proj.id] ?: 0,
                             uiState = uiState,
                             expanded = expandedId == proj.id,
-                            isDeckCard = false,
-                            deckIndexText = null,
                             onToggleExpand = { expandedId = if (expandedId == proj.id) null else proj.id },
                             onToggleMilestone = { vid -> onToggleProjectMilestone(proj.id, vid) },
                             onEditProject = { editingProject = proj },
@@ -916,14 +678,11 @@ internal fun ProjectsHomeTab(
 }
 
 @Composable
-private fun ProjectRichCard(
+private fun ProjectVerticalRowCard(
     proj: ProjectItem,
     globalIndex: Int,
     uiState: BytewiseUiState,
     expanded: Boolean,
-    isDeckCard: Boolean,
-    deckIndexText: String?,
-    modifier: Modifier = Modifier,
     onToggleExpand: () -> Unit,
     onToggleMilestone: (String) -> Unit,
     onEditProject: () -> Unit,
@@ -938,12 +697,14 @@ private fun ProjectRichCard(
 
     TintedArchitecturalCard(
         visual = visual,
-        onClick = if (isDeckCard) null else onToggleExpand,
-        contentPadding = PaddingValues(15.dp),
-        modifier = modifier
+        contentPadding = PaddingValues(14.dp)
     ) {
+        // Clickable Header (toggles Dev Log & Notes controls)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleExpand),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -955,17 +716,12 @@ private fun ProjectRichCard(
                     icon = visual.icon,
                     accent = visual.accent,
                     contentDescription = "${proj.name} icon",
-                    size = 42.dp,
-                    iconSize = 21.dp,
-                    cornerRadius = 13.dp
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    cornerRadius = 12.dp
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = proj.tier.ifBlank { "Core" }.uppercase(),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = visual.accent
-                    )
                     Text(
                         text = proj.name,
                         style = MaterialTheme.typography.titleMedium,
@@ -984,7 +740,7 @@ private fun ProjectRichCard(
                 }
             }
             Spacer(modifier = Modifier.width(6.dp))
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 PillBadge(
                     text = pStatus.label,
                     color = when (pStatus) {
@@ -995,35 +751,33 @@ private fun ProjectRichCard(
                         ProjectStatus.NOT_STARTED -> visual.accent
                     }
                 )
-                if (deckIndexText != null) {
-                    Text(
-                        text = deckIndexText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = "Project options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
         if (proj.summary.isNotBlank()) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = proj.summary,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (expanded || isDeckCard) 6 else 2,
+                maxLines = if (expanded) 6 else 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
         if (proj.versions.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Milestones",
+                    text = "Versions",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1038,78 +792,67 @@ private fun ProjectRichCard(
                 progress = doneVersions.toFloat() / proj.versions.size.toFloat(),
                 color = visual.accent
             )
-        }
 
-        AnimatedVisibility(visible = isDeckCard || expanded) {
-            Column(modifier = Modifier.padding(top = 12.dp)) {
-                if (proj.versions.isNotEmpty()) {
-                    Text(
-                        text = "VERSIONS — SCROLL HORIZONTALLY",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = visual.accent
-                    )
-                    Spacer(modifier = Modifier.height(7.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(proj.versions, key = { "${proj.id}_${it.id}" }) { ver ->
-                            val done = uiState.milestoneStates["${proj.id}::${ver.id}"]?.completed == true
-                            Surface(
-                                modifier = Modifier
-                                    .width(196.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onToggleMilestone(ver.id) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (done) PrecisionAccents.Emerald.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    0.8.dp,
-                                    if (done) PrecisionAccents.Emerald.copy(alpha = 0.40f) else visual.cardBorder
-                                )
+            // Always visible horizontally scrollable Versions row inside every Project card
+            Spacer(modifier = Modifier.height(10.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("project_versions_row_${proj.id}")
+            ) {
+                items(proj.versions, key = { "${proj.id}_${it.id}" }) { ver ->
+                    val done = uiState.milestoneStates["${proj.id}::${ver.id}"]?.completed == true
+                    Surface(
+                        modifier = Modifier
+                            .width(194.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onToggleMilestone(ver.id) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (done) PrecisionAccents.Emerald.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (done) PrecisionAccents.Emerald.copy(alpha = 0.40f) else visual.cardBorder
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(11.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.padding(11.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = ver.name,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (done) PrecisionAccents.Emerald else visual.accent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Default.CheckCircle,
-                                            contentDescription = "Toggle milestone",
-                                            tint = if (done) PrecisionAccents.Emerald else MaterialTheme.colorScheme.outline,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                    }
-                                    if (ver.day != null) {
-                                        Text(
-                                            text = "Target: Day ${ver.day}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (ver.summary.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = ver.summary,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = ver.name,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (done) PrecisionAccents.Emerald else visual.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Toggle version",
+                                    tint = if (done) PrecisionAccents.Emerald else MaterialTheme.colorScheme.outline,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            if (ver.summary.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = ver.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
                 }
+            }
+        }
 
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.padding(top = 10.dp)) {
                 if (!pState?.devLog.isNullOrEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = "RECENT DEV LOG",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
@@ -1123,9 +866,10 @@ private fun ProjectRichCard(
                             modifier = Modifier.padding(top = 3.dp)
                         )
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
 
-                ArchitecturalDivider(verticalPadding = 12.dp)
+                ArchitecturalDivider(verticalPadding = 8.dp)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1143,95 +887,6 @@ private fun ProjectRichCard(
                         icon = Icons.Default.History,
                         onClick = onAddLog,
                         modifier = Modifier.weight(1f)
-                    )
-                }
-
-                if (isDeckCard) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Swipe,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "Swipe left or right for more projects",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DeckListModeToggle(
-    isDeck: Boolean,
-    onToggle: (Boolean) -> Unit,
-    testTag: String
-) {
-    Surface(
-        modifier = Modifier.testTag(testTag),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
-    ) {
-        Row(modifier = Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onToggle(true) },
-                shape = RoundedCornerShape(8.dp),
-                color = if (isDeck) MaterialTheme.colorScheme.surface else Color.Transparent
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ViewCarousel,
-                        contentDescription = "Swipeable deck view",
-                        tint = if (isDeck) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Deck",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (isDeck) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onToggle(false) },
-                shape = RoundedCornerShape(8.dp),
-                color = if (!isDeck) MaterialTheme.colorScheme.surface else Color.Transparent
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
-                        contentDescription = "List view",
-                        tint = if (!isDeck) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "List",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (!isDeck) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

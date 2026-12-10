@@ -200,7 +200,7 @@ fun LibraryScreen(
         }
 
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 112.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (tab == 0) {

@@ -157,7 +157,7 @@ fun PracticeScreen(
         }
 
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 112.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Progress Overview Card
@@ -332,7 +332,7 @@ fun PracticeScreen(
                 item {
                     SectionHeader(
                         title = if (filterTab == 0 && search.isEmpty()) {
-                            "Recommended for Day ${uiState.activeDay}"
+                            "Recommended for Current Session"
                         } else {
                             "Showing ${filteredQuestions.size} questions"
                         }

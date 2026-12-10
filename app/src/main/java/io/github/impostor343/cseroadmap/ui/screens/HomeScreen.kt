@@ -2,7 +2,6 @@ package io.github.impostor343.cseroadmap.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,7 +75,6 @@ import io.github.impostor343.cseroadmap.data.SessionStatus
 import io.github.impostor343.cseroadmap.data.TitleShortener
 import io.github.impostor343.cseroadmap.ui.components.ArchitecturalCard
 import io.github.impostor343.cseroadmap.ui.components.ArchitecturalDivider
-import io.github.impostor343.cseroadmap.ui.components.BytewiseIconsAndColors
 import io.github.impostor343.cseroadmap.ui.components.CategoryIconBadge
 import io.github.impostor343.cseroadmap.ui.components.CompactIconPillButton
 import io.github.impostor343.cseroadmap.ui.components.EditorialHeader
@@ -87,7 +84,6 @@ import io.github.impostor343.cseroadmap.ui.components.PrimaryButton
 import io.github.impostor343.cseroadmap.ui.components.RecessedSegmentedControl
 import io.github.impostor343.cseroadmap.ui.components.SecondaryOutlinedButton
 import io.github.impostor343.cseroadmap.ui.components.SectionHeader
-import io.github.impostor343.cseroadmap.ui.components.StatusDot
 import io.github.impostor343.cseroadmap.ui.components.ThinProgressBar
 import io.github.impostor343.cseroadmap.ui.components.TintedArchitecturalCard
 import io.github.impostor343.cseroadmap.ui.components.TonalButton
@@ -237,7 +233,6 @@ private fun RoadmapHomeTab(
     val sessions = uiState.curriculum.sessions
     val totalDays = sessions.size.coerceAtLeast(1)
     val activeDay = uiState.activeDay.coerceIn(1, totalDays)
-    val mono = LocalMonoFontFamily.current
     val reducedMotion = LocalReducedMotion.current
 
     var showTimer by rememberSaveable { mutableStateOf(false) }
@@ -259,7 +254,7 @@ private fun RoadmapHomeTab(
         }
     }
 
-    // Sync external activeDay jump (Prev / Next / Next Up / Scrubber / Pinned) -> Pager
+    // Sync external jump -> Pager
     LaunchedEffect(activeDay, sessions.size) {
         if (sessions.isEmpty()) return@LaunchedEffect
         val target = (activeDay - 1).coerceIn(0, sessions.lastIndex)
@@ -272,25 +267,12 @@ private fun RoadmapHomeTab(
         }
     }
 
-    // Horizontal session scrubber strip synced with activeDay
-    val scrubberState = rememberLazyListState(
-        initialFirstVisibleItemIndex = (activeDay - 3).coerceAtLeast(0)
-    )
-    LaunchedEffect(activeDay) {
-        val targetIdx = (activeDay - 2).coerceIn(0, (sessions.size - 1).coerceAtLeast(0))
-        if (reducedMotion) {
-            scrubberState.scrollToItem(targetIdx)
-        } else {
-            scrubberState.animateScrollToItem(targetIdx)
-        }
-    }
-
     val todayPlanned = remember(uiState.modulePlans, uiState.completions, uiState.lumaMeta, todayIso) {
         uiState.plannedForDate(todayIso)
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 112.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 1. Daily Study Goal Capsule + Flashcards Launcher
@@ -311,7 +293,7 @@ private fun RoadmapHomeTab(
             }
         }
 
-        // 2. Pinned Sessions Horizontal Shelf (when user bookmarks any session)
+        // 2. Pinned Sessions Horizontal Shelf
         if (uiState.pinnedDays.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -328,7 +310,7 @@ private fun RoadmapHomeTab(
                             val done = uiState.isDayCompleted(pinnedDay)
                             Surface(
                                 modifier = Modifier
-                                    .width(184.dp)
+                                    .width(188.dp)
                                     .clip(RoundedCornerShape(16.dp))
                                     .clickable { onSelectDay(pinnedDay) }
                                     .testTag("pinned_card_$pinnedDay"),
@@ -345,7 +327,10 @@ private fun RoadmapHomeTab(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
                                             CategoryIconBadge(
                                                 icon = visual.icon,
                                                 accent = visual.accent,
@@ -355,12 +340,11 @@ private fun RoadmapHomeTab(
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = "D$pinnedDay",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontFamily = mono,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = visual.accent
+                                                text = s.moduleName,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = visual.accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                         Icon(
@@ -381,7 +365,7 @@ private fun RoadmapHomeTab(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = if (done) "Completed" else s.moduleName,
+                                        text = if (done) "Completed" else s.topicName.ifBlank { s.phase },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (done) PrecisionAccents.Emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -398,117 +382,65 @@ private fun RoadmapHomeTab(
         // 3. Swipeable Session Card Deck (HorizontalPager with peek edges + module color tints + real module icons)
         if (sessions.isNotEmpty()) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HorizontalPager(
-                        state = pagerState,
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        pageSpacing = 10.dp,
-                        beyondViewportPageCount = 1,
-                        modifier = Modifier
+                HorizontalPager(
+                    state = pagerState,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    pageSpacing = 10.dp,
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_session_pager")
+                ) { page ->
+                    val session = sessions[page]
+                    val pageOffset = abs(pagerState.getOffsetDistanceInPages(page)).coerceIn(0f, 1f)
+                    val cardModifier = if (reducedMotion) {
+                        Modifier.fillMaxWidth()
+                    } else {
+                        Modifier
                             .fillMaxWidth()
-                            .testTag("home_session_pager")
-                    ) { page ->
-                        val session = sessions[page]
-                        val pageOffset = abs(pagerState.getOffsetDistanceInPages(page)).coerceIn(0f, 1f)
-                        val cardModifier = if (reducedMotion) {
-                            Modifier.fillMaxWidth()
-                        } else {
-                            Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    val s = lerp(1f, 0.955f, pageOffset)
-                                    scaleX = s
-                                    scaleY = s
-                                    alpha = lerp(1f, 0.78f, pageOffset)
-                                }
-                        }
-
-                        SwipeableSessionHeroCard(
-                            session = session,
-                            totalDays = totalDays,
-                            uiState = uiState,
-                            isCurrentPage = page == pagerState.currentPage,
-                            showTimer = showTimer && session.day == activeDay,
-                            modifier = cardModifier,
-                            onToggleTimerVisibility = { showTimer = !showTimer },
-                            onOpenDetail = { onOpenSessionDetail(session.day) },
-                            onMarkDone = { onMarkDone(session.day) },
-                            onReopen = { onReopen(session.day) },
-                            onTogglePin = { onTogglePin(session.day) },
-                            onHoldClick = { holdDialogDay = session.day },
-                            onResumeClick = { onSetSessionStatus(session.day, SessionStatus.IN_PROGRESS, "") },
-                            onSkipToggle = {
-                                val st = uiState.effectiveSessionStatus(session.day)
-                                if (st == SessionStatus.SKIPPED) {
-                                    onSetSessionStatus(session.day, SessionStatus.NOT_STARTED, "")
-                                } else {
-                                    onSetSessionStatus(session.day, SessionStatus.SKIPPED, "")
-                                }
-                            },
-                            onPlanClick = { planDialogDay = session.day },
-                            onSelectTimerDuration = { min -> onSelectTimerDuration(min, session.day) },
-                            onToggleTimer = { onToggleTimer(session.day) },
-                            onResetTimer = { onResetTimer(session.day) },
-                            onPrev = { if (session.day > 1) onSelectDay(session.day - 1) },
-                            onNextUp = onJumpNextIncomplete,
-                            onNext = { if (session.day < totalDays) onSelectDay(session.day + 1) }
-                        )
-                    }
-
-                    // 4. Horizontally Scrollable Session Scrubber Strip (scroll any session smoothly)
-                    LazyRow(
-                        state = scrubberState,
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        modifier = Modifier.testTag("home_session_scrubber")
-                    ) {
-                        items(sessions, key = { "scrub_${it.day}" }) { s ->
-                            val selected = s.day == activeDay
-                            val st = uiState.effectiveSessionStatus(s.day)
-                            val modVisual = rememberModuleVisual(s.moduleId, uiState.curriculum)
-                            val dotColor = BytewiseIconsAndColors.statusAccent(st, modVisual.accent)
-
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelectDay(s.day) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = when {
-                                    selected -> modVisual.accent
-                                    st == SessionStatus.COMPLETED -> PrecisionAccents.Emerald.copy(alpha = 0.12f)
-                                    else -> modVisual.cardSurface
-                                },
-                                border = BorderStroke(
-                                    if (selected) 1.dp else 0.75.dp,
-                                    if (selected) modVisual.accent else modVisual.cardBorder
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    StatusDot(
-                                        color = if (selected) Color.White else dotColor,
-                                        size = 6.dp
-                                    )
-                                    Text(
-                                        text = "D${s.day}",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontFamily = mono,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
+                            .graphicsLayer {
+                                val s = lerp(1f, 0.955f, pageOffset)
+                                scaleX = s
+                                scaleY = s
+                                alpha = lerp(1f, 0.78f, pageOffset)
                             }
-                        }
                     }
+
+                    SwipeableSessionHeroCard(
+                        session = session,
+                        totalSessions = totalDays,
+                        uiState = uiState,
+                        isCurrentPage = page == pagerState.currentPage,
+                        showTimer = showTimer && session.day == activeDay,
+                        modifier = cardModifier,
+                        onToggleTimerVisibility = { showTimer = !showTimer },
+                        onOpenDetail = { onOpenSessionDetail(session.day) },
+                        onMarkDone = { onMarkDone(session.day) },
+                        onReopen = { onReopen(session.day) },
+                        onTogglePin = { onTogglePin(session.day) },
+                        onHoldClick = { holdDialogDay = session.day },
+                        onResumeClick = { onSetSessionStatus(session.day, SessionStatus.IN_PROGRESS, "") },
+                        onSkipToggle = {
+                            val st = uiState.effectiveSessionStatus(session.day)
+                            if (st == SessionStatus.SKIPPED) {
+                                onSetSessionStatus(session.day, SessionStatus.NOT_STARTED, "")
+                            } else {
+                                onSetSessionStatus(session.day, SessionStatus.SKIPPED, "")
+                            }
+                        },
+                        onPlanClick = { planDialogDay = session.day },
+                        onSelectTimerDuration = { min -> onSelectTimerDuration(min, session.day) },
+                        onToggleTimer = { onToggleTimer(session.day) },
+                        onResetTimer = { onResetTimer(session.day) },
+                        onPrev = { if (session.day > 1) onSelectDay(session.day - 1) },
+                        onNextUp = onJumpNextIncomplete,
+                        onNext = { if (session.day < totalDays) onSelectDay(session.day + 1) }
+                    )
                 }
             }
         }
 
-        // 5. Today's Scheduled Banner (with module icons & category tint)
+        // 4. Today's Scheduled Banner (with module icons & category tint)
         if (todayPlanned.isNotEmpty()) {
             item {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -542,7 +474,7 @@ private fun RoadmapHomeTab(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Day ${item.day} · ${TitleShortener.shorten(item.session?.title ?: "Session", 44)}",
+                                            text = TitleShortener.shorten(item.session?.title ?: "Session", 48),
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -576,7 +508,7 @@ private fun RoadmapHomeTab(
             }
         }
 
-        // 6. Spaced-Repetition Revision Radar (with module icons & semantic tints)
+        // 5. Spaced-Repetition Revision Radar
         if (uiState.revisionDue.isNotEmpty()) {
             item {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -617,15 +549,17 @@ private fun RoadmapHomeTab(
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Day ${rev.day} · ${TitleShortener.shorten(rev.session.title, 44)}",
+                                            text = TitleShortener.shorten(rev.session.title, 48),
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = rev.reason,
+                                            text = "${rev.session.moduleName} · ${rev.reason}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = PrecisionAccents.WarmOrange
+                                            color = PrecisionAccents.WarmOrange,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -637,7 +571,7 @@ private fun RoadmapHomeTab(
             }
         }
 
-        // 7. Surprise Me Quick Recall Drill Card
+        // 6. Surprise Me Quick Recall Drill Card
         item {
             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                 ArchitecturalCard(
@@ -711,8 +645,9 @@ private fun RoadmapHomeTab(
     }
 
     holdDialogDay?.let { targetDay ->
+        val sTitle = uiState.curriculum.session(targetDay)?.title ?: "Session"
         HoldReasonDialog(
-            title = "Put Day $targetDay On Hold",
+            title = "Put On Hold · ${TitleShortener.shorten(sTitle, 28)}",
             initialReason = uiState.sessionStates[targetDay]?.holdReason.orEmpty(),
             onDismiss = { holdDialogDay = null },
             onConfirm = { reason ->
@@ -825,7 +760,7 @@ private fun DailyGoalCapsuleCard(
 @Composable
 private fun SwipeableSessionHeroCard(
     session: SessionItem,
-    totalDays: Int,
+    totalSessions: Int,
     uiState: BytewiseUiState,
     isCurrentPage: Boolean,
     showTimer: Boolean,
@@ -861,7 +796,7 @@ private fun SwipeableSessionHeroCard(
         visual = visual,
         modifier = modifier.then(if (isCurrentPage) Modifier.testTag("hero_session_card") else Modifier)
     ) {
-        // Module Icon Emblem + Day & Module Name + Pin + Status Badge
+        // Module Icon Emblem + Module & Phase + Pin + Status Badge
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -880,16 +815,15 @@ private fun SwipeableSessionHeroCard(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "DAY ${session.day} OF $totalDays",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = mono,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = visual.accent
+                        text = session.moduleName,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = visual.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = session.moduleName,
-                        style = MaterialTheme.typography.labelLarge,
+                        text = session.topicName.ifBlank { session.phase },
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -958,9 +892,6 @@ private fun SwipeableSessionHeroCard(
         ) {
             if (session.phase.isNotBlank()) {
                 PillBadge(text = session.phase, color = visual.accent)
-            }
-            if (session.topicName.isNotBlank()) {
-                PillBadge(text = session.topicName, color = MaterialTheme.colorScheme.secondary)
             }
             if (session.estimatedTime.isNotBlank()) {
                 PillBadge(text = session.estimatedTime, color = PrecisionAccents.SkyBlue, icon = Icons.Default.Schedule)
@@ -1103,7 +1034,7 @@ private fun SwipeableSessionHeroCard(
 
         ArchitecturalDivider(verticalPadding = 12.dp)
 
-        // Day Stepper Controls + Swipe hint
+        // Stepper Controls + Swipe hint
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1124,7 +1055,7 @@ private fun SwipeableSessionHeroCard(
             SecondaryOutlinedButton(
                 text = "Next",
                 icon = Icons.AutoMirrored.Filled.ArrowForward,
-                enabled = session.day < totalDays,
+                enabled = session.day < totalSessions,
                 onClick = onNext
             )
         }
@@ -1143,7 +1074,7 @@ private fun SwipeableSessionHeroCard(
             )
             Spacer(modifier = Modifier.width(5.dp))
             Text(
-                text = "Swipe cards left or right · Scroll days below",
+                text = "Swipe cards left or right · ${session.day} / $totalSessions",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
             )

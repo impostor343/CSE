@@ -178,7 +178,7 @@ private fun PlansTabView(
     var showModulePicker by remember { mutableStateOf(false) }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 112.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -238,7 +238,7 @@ private fun PlansTabView(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "D${item.day} · ${TitleShortener.shorten(item.session?.title ?: "", 40)}",
+                                    text = TitleShortener.shorten(item.session?.title ?: "", 44),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -375,7 +375,7 @@ private fun PlansTabView(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "D${item.day} · ${TitleShortener.shorten(item.session?.title ?: "", 46)}",
+                                        text = TitleShortener.shorten(item.session?.title ?: "", 50),
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -498,10 +498,10 @@ private fun CurriculumNavigatorTabView(
     val maxBlocks = ((totalDays - 1) / 30)
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 112.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 7-Day Interactive Strip
+        // Session Window Strip
         item {
             ArchitecturalCard(contentPadding = PaddingValues(12.dp)) {
                 Row(
@@ -509,9 +509,9 @@ private fun CurriculumNavigatorTabView(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("7-DAY WINDOW", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
+                    Text("SESSION WINDOW", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
                     Text(
-                        text = "Days $stripStart–$stripEnd",
+                        text = "#$stripStart–#$stripEnd",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -546,7 +546,7 @@ private fun CurriculumNavigatorTabView(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    text = "D$d",
+                                    text = "#$d",
                                     style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono, fontWeight = FontWeight.SemiBold),
                                     color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                 )
@@ -592,8 +592,8 @@ private fun CurriculumNavigatorTabView(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "DAY ${selectedSession.day} · ${selectedSession.moduleName}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontWeight = FontWeight.Bold),
+                                text = selectedSession.moduleName,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = visual.accent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -652,7 +652,7 @@ private fun CurriculumNavigatorTabView(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.GridView, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("30-Day Block ($blockStart–$blockEnd)", style = MaterialTheme.typography.titleSmall)
+                        Text("Sessions ($blockStart–$blockEnd)", style = MaterialTheme.typography.titleSmall)
                     }
                     Icon(
                         imageVector = if (show30DayGrid) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -737,7 +737,7 @@ private fun CurriculumNavigatorTabView(
                             OutlinedTextField(
                                 value = jumpText,
                                 onValueChange = { jumpText = it.filter { ch -> ch.isDigit() } },
-                                label = { Text("Go to day (1–$totalDays)") },
+                                label = { Text("Jump to session (1–$totalDays)") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f)
@@ -808,7 +808,7 @@ private fun CompletionHistoryTabView(
     val selectedRecords = completionsByDate[selectedIso].orEmpty()
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 112.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -940,7 +940,7 @@ private fun CompletionHistoryTabView(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Day ${rec.day} · ${TitleShortener.shorten(s?.title ?: "", 50)}",
+                                text = TitleShortener.shorten(s?.title ?: "Session", 54),
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis

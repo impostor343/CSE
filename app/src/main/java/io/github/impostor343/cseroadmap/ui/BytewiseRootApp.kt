@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -178,7 +180,9 @@ fun BytewiseRootApp(
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
-                    modifier = Modifier.padding(bottom = 86.dp)
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(bottom = 84.dp)
                 )
             }
         ) { innerPadding ->
@@ -214,7 +218,9 @@ fun BytewiseRootApp(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .statusBarsPadding(),
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .imePadding(),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         Box(
@@ -283,6 +289,7 @@ fun BytewiseRootApp(
                                     onEnsureTopicProjectsLoaded = { viewModel.ensureTopicProjectsLoaded() },
                                     onBack = ::popOverlay,
                                     onOpenSessionDetail = { d -> pushOverlay(OverlayDestination.SessionDetail(d)) },
+                                    onMarkDone = { d -> viewModel.markSessionDone(d) },
                                     onOpenModulePlanner = { modId -> pushOverlay(OverlayDestination.ModulePlanner(modId)) },
                                     onSetTopicStatus = { tid, st, r -> viewModel.setTopicStatus(tid, st, r) }
                                 )
@@ -337,15 +344,18 @@ fun BytewiseRootApp(
                             }
                         }
 
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .imePadding()
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .statusBarsPadding(),
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .then(if (isWide) Modifier.navigationBarsPadding() else Modifier),
                                 contentAlignment = Alignment.TopCenter
                             ) {
                                 AnimatedContent(
@@ -440,7 +450,7 @@ fun BytewiseRootApp(
                                     destinations = destinations,
                                     selectedId = activeTab,
                                     onSelect = { activeTab = it },
-                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }

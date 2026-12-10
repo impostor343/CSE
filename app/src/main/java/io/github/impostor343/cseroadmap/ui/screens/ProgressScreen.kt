@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -123,7 +124,7 @@ fun ProgressScreen(
         Spacer(modifier = Modifier.height(6.dp))
 
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 112.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Hero Progress Ring + Velocity Forecast
@@ -320,7 +321,7 @@ fun ProgressScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Day $d · ${TitleShortener.shorten(s.title, 44)}",
+                                        text = TitleShortener.shorten(s.title, 48),
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -374,7 +375,7 @@ fun ProgressScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Day ${rev.day} · ${TitleShortener.shorten(rev.session.title, 44)}",
+                                        text = TitleShortener.shorten(rev.session.title, 48),
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -455,6 +456,7 @@ fun ModuleDetailScreen(
     onEnsureTopicProjectsLoaded: () -> Unit,
     onBack: () -> Unit,
     onOpenSessionDetail: (Int) -> Unit,
+    onMarkDone: (Int) -> Unit,
     onOpenModulePlanner: (String) -> Unit,
     onSetTopicStatus: (String, ModuleTopicStatus, String) -> Unit
 ) {
@@ -484,7 +486,7 @@ fun ModuleDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 100.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -559,7 +561,7 @@ fun ModuleDetailScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(topic.name, style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = "Days ${topic.startDay}–${topic.endDay} · $tDone/$tTotal done",
+                                text = "$tDone / $tTotal sessions done",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -577,7 +579,45 @@ fun ModuleDetailScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                val topicSessions = remember(topic.id, uiState.curriculum) {
+                    topic.sessionDays.mapNotNull { uiState.curriculum.session(it) }
+                }
+                if (topicSessions.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "SESSIONS (${topicSessions.size})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = topicVisual.accent
+                        )
+                        Text(
+                            text = "Swipe →",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(topicSessions, key = { "topic_${topic.id}_s_${it.day}" }) { s ->
+                            HorizontalSessionMiniCard(
+                                session = s,
+                                uiState = uiState,
+                                visual = topicVisual,
+                                onOpen = { onOpenSessionDetail(s.day) },
+                                onQuickDone = { onMarkDone(s.day) }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SecondaryOutlinedButton(
                         text = if (tState == ModuleTopicStatus.NEEDS_REVISION) "Clear Revise" else "Revise",
@@ -593,12 +633,6 @@ fun ModuleDetailScreen(
                             onSetTopicStatus(topic.id, next, "")
                         }
                     )
-                    if (topic.sessionDays.isNotEmpty()) {
-                        TonalButton(
-                            text = "Day ${topic.sessionDays.first()}",
-                            onClick = { onOpenSessionDetail(topic.sessionDays.first()) }
-                        )
-                    }
                 }
 
                 if (ladder.isNotEmpty()) {
@@ -646,7 +680,7 @@ fun StatusFilteredSessionsScreen(
         }
         Spacer(modifier = Modifier.height(10.dp))
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 100.dp),
+            contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(matching.take(150), key = { it.day }) { s ->
@@ -655,7 +689,7 @@ fun StatusFilteredSessionsScreen(
                     contentPadding = PaddingValues(14.dp)
                 ) {
                     Text(
-                        text = "Day ${s.day} · ${TitleShortener.shorten(s.title, 62)}",
+                        text = TitleShortener.shorten(s.title, 68),
                         style = MaterialTheme.typography.titleSmall
                     )
                     Text(
@@ -691,7 +725,7 @@ fun WorkbookGuidesScreen(
         }
         Spacer(modifier = Modifier.height(10.dp))
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 100.dp),
+            contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             sections.forEach { (key, entries) ->
