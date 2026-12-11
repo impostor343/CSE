@@ -96,7 +96,8 @@ fun SessionDetailScreen(
     onSelectTimerDuration: (Int, Int) -> Unit,
     onToggleTimer: (Int) -> Unit,
     onResetTimer: (Int) -> Unit,
-    onOpenModule: (String) -> Unit
+    onOpenModule: (String) -> Unit,
+    onOpenTopic: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
 
@@ -384,6 +385,17 @@ fun SessionDetailScreen(
                 }
                 if (session.resourceHint.isNotBlank()) {
                     BlueprintBlock(label = "REFERENCES", body = session.resourceHint)
+                }
+                if (session.topicId.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TonalButton(
+                        text = "Topic Questions & Self-Check",
+                        accentColor = visual.accent,
+                        onClick = { onOpenTopic(session.topicId) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("session_open_topic_detail_btn")
+                    )
                 }
             }
         }

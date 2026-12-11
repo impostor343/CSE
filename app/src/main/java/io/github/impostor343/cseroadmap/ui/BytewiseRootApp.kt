@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -28,8 +30,10 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Home
@@ -53,11 +57,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.impostor343.cseroadmap.data.CurriculumLoadState
 import io.github.impostor343.cseroadmap.data.SessionStatus
+import io.github.impostor343.cseroadmap.ui.components.ArchitecturalCard
 import io.github.impostor343.cseroadmap.ui.components.DockDestination
 import io.github.impostor343.cseroadmap.ui.components.FloatingBottomDock
+import io.github.impostor343.cseroadmap.ui.components.PrimaryButton
 import io.github.impostor343.cseroadmap.ui.screens.FlashcardsScreen
 import io.github.impostor343.cseroadmap.ui.screens.GlobalSearchScreen
 import io.github.impostor343.cseroadmap.ui.screens.HomeScreen
@@ -70,6 +79,7 @@ import io.github.impostor343.cseroadmap.ui.screens.ProgressScreen
 import io.github.impostor343.cseroadmap.ui.screens.SessionDetailScreen
 import io.github.impostor343.cseroadmap.ui.screens.SettingsScreen
 import io.github.impostor343.cseroadmap.ui.screens.StatusFilteredSessionsScreen
+import io.github.impostor343.cseroadmap.ui.screens.TopicDetailScreen
 import io.github.impostor343.cseroadmap.ui.screens.WorkbookGuidesScreen
 import io.github.impostor343.cseroadmap.ui.theme.BytewiseTheme
 import io.github.impostor343.cseroadmap.ui.theme.LocalReducedMotion
@@ -79,6 +89,7 @@ sealed class OverlayDestination {
     data object Settings : OverlayDestination()
     data class SessionDetail(val day: Int) : OverlayDestination()
     data class ModuleDetail(val moduleId: String) : OverlayDestination()
+    data class TopicDetail(val topicId: String) : OverlayDestination()
     data class ModulePlanner(val moduleId: String) : OverlayDestination()
     data class StatusList(val status: SessionStatus) : OverlayDestination()
     data object Guides : OverlayDestination()
@@ -142,14 +153,14 @@ fun BytewiseRootApp(
                 route.startsWith("#widget-info/") -> {
                     val d = route.removePrefix("#widget-info/").toIntOrNull()
                     if (d != null) {
-                        viewModel.setActiveDay(d)
+                        viewModel.setBrowsingDay(d)
                         overlayStack.clear()
                         pushOverlay(OverlayDestination.SessionDetail(d))
                     }
                 }
                 route.startsWith("#today/") -> {
                     val d = route.removePrefix("#today/").toIntOrNull()
-                    if (d != null) viewModel.setActiveDay(d)
+                    if (d != null) viewModel.setBrowsingDay(d)
                     activeTab = "home"
                     homeSubTab = 0
                     overlayStack.clear()
@@ -168,7 +179,10 @@ fun BytewiseRootApp(
         }
     }
 
-    BytewiseTheme(settings = uiState.appearance) {
+    BytewiseTheme(
+        settings = uiState.appearance,
+        moduleColors = uiState.moduleColors
+    ) {
         val reducedMotion = LocalReducedMotion.current
 
         Scaffold(
@@ -186,24 +200,73 @@ fun BytewiseRootApp(
                 )
             }
         ) { innerPadding ->
-            if (!uiState.isLoaded) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Loading Bytewise curriculum…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            when (val loadState = uiState.loadState) {
+                is CurriculumLoadState.Loading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .testTag("curriculum_loading_view"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Opening Bytewise…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
+                    return@Scaffold
                 }
-                return@Scaffold
+                is CurriculumLoadState.Error -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .padding(24.dp)
+                            .testTag("curriculum_error_view"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ArchitecturalCard(modifier = Modifier.widthIn(max = 420.dp)) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = "Curriculum load error",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text(
+                                    text = "Unable to load curriculum",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = loadState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                PrimaryButton(
+                                    text = "Retry",
+                                    icon = Icons.Default.Refresh,
+                                    onClick = { viewModel.retryLoadCurriculum() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("curriculum_retry_btn")
+                                )
+                            }
+                        }
+                    }
+                    return@Scaffold
+                }
+                is CurriculumLoadState.Ready -> Unit
             }
 
             BoxWithConstraints(
@@ -235,7 +298,7 @@ fun BytewiseRootApp(
                                     onEnsureQuestionsLoaded = { viewModel.ensureQuestionsLoaded() },
                                     onBack = ::popOverlay,
                                     onOpenSession = { day ->
-                                        viewModel.setActiveDay(day)
+                                        viewModel.setBrowsingDay(day)
                                         popOverlay()
                                         pushOverlay(OverlayDestination.SessionDetail(day))
                                     },
@@ -281,17 +344,35 @@ fun BytewiseRootApp(
                                     onSelectTimerDuration = { min, d -> viewModel.selectFocusTimerDuration(min, d) },
                                     onToggleTimer = { d -> viewModel.toggleFocusTimer(d) },
                                     onResetTimer = { d -> viewModel.resetFocusTimer(d) },
-                                    onOpenModule = { modId -> pushOverlay(OverlayDestination.ModuleDetail(modId)) }
+                                    onOpenModule = { modId -> pushOverlay(OverlayDestination.ModuleDetail(modId)) },
+                                    onOpenTopic = { topicId -> pushOverlay(OverlayDestination.TopicDetail(topicId)) }
                                 )
                                 is OverlayDestination.ModuleDetail -> ModuleDetailScreen(
                                     moduleId = currentOverlay.moduleId,
                                     uiState = uiState,
                                     onEnsureTopicProjectsLoaded = { viewModel.ensureTopicProjectsLoaded() },
+                                    onEnsureQuestionsLoaded = { viewModel.ensureQuestionsLoaded() },
                                     onBack = ::popOverlay,
+                                    onOpenTopicDetail = { tid -> pushOverlay(OverlayDestination.TopicDetail(tid)) },
                                     onOpenSessionDetail = { d -> pushOverlay(OverlayDestination.SessionDetail(d)) },
                                     onMarkDone = { d -> viewModel.markSessionDone(d) },
                                     onOpenModulePlanner = { modId -> pushOverlay(OverlayDestination.ModulePlanner(modId)) },
-                                    onSetTopicStatus = { tid, st, r -> viewModel.setTopicStatus(tid, st, r) }
+                                    onSetTopicStatus = { tid, st, r -> viewModel.setTopicStatus(tid, st, r) },
+                                    onSetModuleColor = { mid, colorId -> viewModel.setModuleColor(mid, colorId) }
+                                )
+                                is OverlayDestination.TopicDetail -> TopicDetailScreen(
+                                    topicId = currentOverlay.topicId,
+                                    uiState = uiState,
+                                    onEnsureQuestionsLoaded = { viewModel.ensureQuestionsLoaded() },
+                                    onEnsureTopicProjectsLoaded = { viewModel.ensureTopicProjectsLoaded() },
+                                    onBack = ::popOverlay,
+                                    onOpenModuleDetail = { modId -> pushOverlay(OverlayDestination.ModuleDetail(modId)) },
+                                    onOpenSessionDetail = { d -> pushOverlay(OverlayDestination.SessionDetail(d)) },
+                                    onMarkSessionDone = { d -> viewModel.markSessionDone(d) },
+                                    onToggleSelfCheckSkill = { tid, sid -> viewModel.toggleTopicSelfCheckSkill(tid, sid) },
+                                    onMarkTopicCompleted = { tid, done -> viewModel.markTopicCompleted(tid, done) },
+                                    onSetTopicStatus = { tid, st, r -> viewModel.setTopicStatus(tid, st, r) },
+                                    onUpdatePracticeState = { qid, st, notes -> viewModel.updatePracticeState(qid, st, notes) }
                                 )
                                 is OverlayDestination.ModulePlanner -> ModulePlannerScreen(
                                     moduleId = currentOverlay.moduleId,
@@ -382,8 +463,11 @@ fun BytewiseRootApp(
                                             onOpenFlashcards = { pushOverlay(OverlayDestination.Flashcards) },
                                             onOpenSessionDetail = { d -> pushOverlay(OverlayDestination.SessionDetail(d)) },
                                             onOpenModuleDetail = { m -> pushOverlay(OverlayDestination.ModuleDetail(m)) },
+                                            onOpenTopicDetail = { tid -> pushOverlay(OverlayDestination.TopicDetail(tid)) },
                                             onOpenModulePlanner = { m -> pushOverlay(OverlayDestination.ModulePlanner(m)) },
-                                            onSelectDay = { d -> viewModel.setActiveDay(d) },
+                                            onBrowseDay = { d -> viewModel.setBrowsingDay(d) },
+                                            onSetCurrentSessionDay = { d -> viewModel.setCurrentSessionDay(d, showSnackbar = true) },
+                                            onReturnToCurrentSession = { viewModel.returnToCurrentSession() },
                                             onJumpNextIncomplete = { viewModel.jumpToNextIncomplete() },
                                             onMarkDone = { d -> viewModel.markSessionDone(d) },
                                             onReopen = { d -> viewModel.reopenSession(d) },
@@ -391,6 +475,7 @@ fun BytewiseRootApp(
                                             onSetDailyGoal = { target -> viewModel.setDailyGoalTarget(target) },
                                             onSetSessionStatus = { d, st, r -> viewModel.setSessionStatus(d, st, r) },
                                             onSetModuleStatus = { m, st, r -> viewModel.setModuleStatus(m, st, r) },
+                                            onSetModuleColor = { m, colorId -> viewModel.setModuleColor(m, colorId) },
                                             onQuickScheduleDay = { d, date, focus -> viewModel.quickScheduleDay(d, date, focus) },
                                             onUnscheduleDay = { d -> viewModel.removeDayFromPlans(d) },
                                             onSelectTimerDuration = { min, d -> viewModel.selectFocusTimerDuration(min, d) },
@@ -410,7 +495,7 @@ fun BytewiseRootApp(
                                             onOpenModulePlanner = { m -> pushOverlay(OverlayDestination.ModulePlanner(m)) },
                                             onDeleteModulePlan = { m -> viewModel.deleteModulePlan(m) },
                                             onOpenSessionDetail = { d -> pushOverlay(OverlayDestination.SessionDetail(d)) },
-                                            onSelectDay = { d -> viewModel.setActiveDay(d) },
+                                            onSelectDay = { d -> viewModel.setBrowsingDay(d) },
                                             onMarkDone = { d -> viewModel.markSessionDone(d) },
                                             onQuickScheduleDay = { d, date, focus -> viewModel.quickScheduleDay(d, date, focus) },
                                             onRebalanceMissed = { viewModel.rebalanceMissedPlans() }
@@ -430,8 +515,12 @@ fun BytewiseRootApp(
                                             onOpenSettings = { pushOverlay(OverlayDestination.Settings) },
                                             onOpenSessionDetail = { d -> pushOverlay(OverlayDestination.SessionDetail(d)) },
                                             onOpenModuleDetail = { m -> pushOverlay(OverlayDestination.ModuleDetail(m)) },
+                                            onOpenTopicDetail = { tid -> pushOverlay(OverlayDestination.TopicDetail(tid)) },
                                             onOpenStatusList = { st -> pushOverlay(OverlayDestination.StatusList(st)) },
-                                            onOpenGuides = { pushOverlay(OverlayDestination.Guides) }
+                                            onOpenGuides = { pushOverlay(OverlayDestination.Guides) },
+                                            onMarkTopicReviewed = { tid -> viewModel.markTopicReviewed(tid) },
+                                            onKeepTopicForLater = { tid -> viewModel.keepTopicForLater(tid) },
+                                            onDismissTopicFromRevision = { tid -> viewModel.dismissTopicFromRevision(tid) }
                                         )
                                         else -> LibraryScreen(
                                             uiState = uiState,

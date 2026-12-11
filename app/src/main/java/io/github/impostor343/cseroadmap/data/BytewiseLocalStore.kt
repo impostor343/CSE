@@ -77,6 +77,7 @@ class BytewiseLocalStore private constructor(context: Context) :
               status TEXT NOT NULL,
               hold_reason TEXT NOT NULL DEFAULT '',
               notes TEXT NOT NULL DEFAULT '',
+              custom_color TEXT NOT NULL DEFAULT '',
               updated_at TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
@@ -89,6 +90,10 @@ class BytewiseLocalStore private constructor(context: Context) :
               status TEXT NOT NULL,
               hold_reason TEXT NOT NULL DEFAULT '',
               notes TEXT NOT NULL DEFAULT '',
+              checked_skills_json TEXT NOT NULL DEFAULT '[]',
+              self_check_touched INTEGER NOT NULL DEFAULT 0,
+              revision_dismissed INTEGER NOT NULL DEFAULT 0,
+              last_reviewed_at TEXT NOT NULL DEFAULT '',
               updated_at TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
@@ -182,6 +187,21 @@ class BytewiseLocalStore private constructor(context: Context) :
             } catch (_: Exception) {
             }
         }
+        if (oldVersion < 3) {
+            val alters = listOf(
+                "ALTER TABLE module_states ADD COLUMN custom_color TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE topic_states ADD COLUMN checked_skills_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE topic_states ADD COLUMN self_check_touched INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE topic_states ADD COLUMN revision_dismissed INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE topic_states ADD COLUMN last_reviewed_at TEXT NOT NULL DEFAULT ''"
+            )
+            alters.forEach { sql ->
+                try {
+                    db.execSQL(sql)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     // --- KV Meta ---
@@ -225,6 +245,7 @@ class BytewiseLocalStore private constructor(context: Context) :
                 fontPreset = FontPreset.fromId(obj.optString("fontPreset")),
                 fontScale = FontScalePreset.fromId(obj.optString("fontScale")),
                 multiColorAccents = obj.optBoolean("multiColorAccents", true),
+                blendedAccents = obj.optBoolean("blendedAccents", true),
                 compactDensity = obj.optBoolean("compactDensity", false),
                 reducedMotion = obj.optBoolean("reducedMotion", false)
             )
@@ -240,6 +261,7 @@ class BytewiseLocalStore private constructor(context: Context) :
             put("fontPreset", settings.fontPreset.id)
             put("fontScale", settings.fontScale.id)
             put("multiColorAccents", settings.multiColorAccents)
+            put("blendedAccents", settings.blendedAccents)
             put("compactDensity", settings.compactDensity)
             put("reducedMotion", settings.reducedMotion)
         }
@@ -404,13 +426,15 @@ class BytewiseLocalStore private constructor(context: Context) :
         val out = linkedMapOf<String, ModuleStateRecord>()
         readableDatabase.query("module_states", null, null, null, null, null, null).use { c ->
             while (c.moveToNext()) {
-                val id = c.getString(0)
+                val id = c.getString(c.getColumnIndexOrThrow("module_id"))
+                val colorIdx = c.getColumnIndex("custom_color")
                 out[id] = ModuleStateRecord(
                     moduleId = id,
-                    status = ModuleTopicStatus.fromCode(c.getString(1)),
-                    holdReason = c.getString(2),
-                    notes = c.getString(3),
-                    updatedAt = c.getString(4)
+                    status = ModuleTopicStatus.fromCode(c.getString(c.getColumnIndexOrThrow("status"))),
+                    holdReason = c.getString(c.getColumnIndexOrThrow("hold_reason")),
+                    notes = c.getString(c.getColumnIndexOrThrow("notes")),
+                    customColor = if (colorIdx >= 0) c.getString(colorIdx) else "",
+                    updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at"))
                 )
             }
         }
@@ -423,6 +447,7 @@ class BytewiseLocalStore private constructor(context: Context) :
             put("status", rec.status.code)
             put("hold_reason", rec.holdReason)
             put("notes", rec.notes)
+            put("custom_color", rec.customColor)
             put("updated_at", rec.updatedAt.ifEmpty { DateUtils.nowIsoUtc() })
         }
         writableDatabase.insertWithOnConflict("module_states", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -433,13 +458,21 @@ class BytewiseLocalStore private constructor(context: Context) :
         val out = linkedMapOf<String, TopicStateRecord>()
         readableDatabase.query("topic_states", null, null, null, null, null, null).use { c ->
             while (c.moveToNext()) {
-                val id = c.getString(0)
+                val id = c.getString(c.getColumnIndexOrThrow("topic_id"))
+                val skillsIdx = c.getColumnIndex("checked_skills_json")
+                val touchedIdx = c.getColumnIndex("self_check_touched")
+                val dismissedIdx = c.getColumnIndex("revision_dismissed")
+                val reviewedIdx = c.getColumnIndex("last_reviewed_at")
                 out[id] = TopicStateRecord(
                     topicId = id,
-                    status = ModuleTopicStatus.fromCode(c.getString(1)),
-                    holdReason = c.getString(2),
-                    notes = c.getString(3),
-                    updatedAt = c.getString(4)
+                    status = ModuleTopicStatus.fromCode(c.getString(c.getColumnIndexOrThrow("status"))),
+                    holdReason = c.getString(c.getColumnIndexOrThrow("hold_reason")),
+                    notes = c.getString(c.getColumnIndexOrThrow("notes")),
+                    checkedSkillIds = if (skillsIdx >= 0) parseStringSet(c.getString(skillsIdx)) else emptySet(),
+                    selfCheckTouched = touchedIdx >= 0 && c.getInt(touchedIdx) == 1,
+                    revisionDismissed = dismissedIdx >= 0 && c.getInt(dismissedIdx) == 1,
+                    lastReviewedAt = if (reviewedIdx >= 0) c.getString(reviewedIdx) else "",
+                    updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at"))
                 )
             }
         }
@@ -447,11 +480,17 @@ class BytewiseLocalStore private constructor(context: Context) :
     }
 
     fun saveTopicState(rec: TopicStateRecord) {
+        val skillsArr = JSONArray()
+        rec.checkedSkillIds.sorted().forEach { skillsArr.put(it) }
         val cv = ContentValues().apply {
             put("topic_id", rec.topicId)
             put("status", rec.status.code)
             put("hold_reason", rec.holdReason)
             put("notes", rec.notes)
+            put("checked_skills_json", skillsArr.toString())
+            put("self_check_touched", if (rec.selfCheckTouched) 1 else 0)
+            put("revision_dismissed", if (rec.revisionDismissed) 1 else 0)
+            put("last_reviewed_at", rec.lastReviewedAt)
             put("updated_at", rec.updatedAt.ifEmpty { DateUtils.nowIsoUtc() })
         }
         writableDatabase.insertWithOnConflict("topic_states", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -719,6 +758,7 @@ class BytewiseLocalStore private constructor(context: Context) :
                 put("status", m.status.code)
                 put("holdReason", m.holdReason)
                 put("notes", m.notes)
+                put("customColor", m.customColor)
                 put("updatedAt", m.updatedAt)
             })
         }
@@ -731,6 +771,10 @@ class BytewiseLocalStore private constructor(context: Context) :
                 put("status", t.status.code)
                 put("holdReason", t.holdReason)
                 put("notes", t.notes)
+                put("checkedSkillIds", JSONArray(t.checkedSkillIds.sorted()))
+                put("selfCheckTouched", t.selfCheckTouched)
+                put("revisionDismissed", t.revisionDismissed)
+                put("lastReviewedAt", t.lastReviewedAt)
                 put("updatedAt", t.updatedAt)
             })
         }
@@ -892,6 +936,7 @@ class BytewiseLocalStore private constructor(context: Context) :
                         put("status", o.optString("status", ModuleTopicStatus.NOT_STARTED.code))
                         put("hold_reason", o.optString("holdReason", ""))
                         put("notes", o.optString("notes", ""))
+                        put("custom_color", o.optString("customColor", ""))
                         put("updated_at", o.optString("updatedAt", DateUtils.nowIsoUtc()))
                     }
                     db.insertWithOnConflict("module_states", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -909,6 +954,10 @@ class BytewiseLocalStore private constructor(context: Context) :
                         put("status", o.optString("status", ModuleTopicStatus.NOT_STARTED.code))
                         put("hold_reason", o.optString("holdReason", ""))
                         put("notes", o.optString("notes", ""))
+                        put("checked_skills_json", o.optJSONArray("checkedSkillIds")?.toString() ?: "[]")
+                        put("self_check_touched", if (o.optBoolean("selfCheckTouched", false)) 1 else 0)
+                        put("revision_dismissed", if (o.optBoolean("revisionDismissed", false)) 1 else 0)
+                        put("last_reviewed_at", o.optString("lastReviewedAt", ""))
                         put("updated_at", o.optString("updatedAt", DateUtils.nowIsoUtc()))
                     }
                     db.insertWithOnConflict("topic_states", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -1024,6 +1073,20 @@ class BytewiseLocalStore private constructor(context: Context) :
         }
     }
 
+    private fun parseStringSet(json: String): Set<String> {
+        return try {
+            val arr = JSONArray(json)
+            val set = linkedSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) set.add(s)
+            }
+            set
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
     private fun parseProjectLogs(json: String): List<ProjectLogEntry> {
         return try {
             val arr = JSONArray(json)
@@ -1072,7 +1135,7 @@ class BytewiseLocalStore private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "bytewise_app_state.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         @Volatile
         private var instance: BytewiseLocalStore? = null
@@ -1081,5 +1144,15 @@ class BytewiseLocalStore private constructor(context: Context) :
             instance ?: synchronized(this) {
                 instance ?: BytewiseLocalStore(context.applicationContext).also { instance = it }
             }
+
+        fun resetInstanceForTesting() {
+            synchronized(this) {
+                try {
+                    instance?.close()
+                } catch (_: Exception) {
+                }
+                instance = null
+            }
+        }
     }
 }

@@ -21,6 +21,30 @@ object BytewiseFontFamilies {
         Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
         Font(R.font.plus_jakarta_sans, FontWeight.Bold)
     )
+    val Inter = FontFamily(
+        Font(R.font.inter, FontWeight.Normal),
+        Font(R.font.inter, FontWeight.Medium),
+        Font(R.font.inter, FontWeight.SemiBold),
+        Font(R.font.inter, FontWeight.Bold)
+    )
+    val IbmPlexSans = FontFamily(
+        Font(R.font.ibm_plex_sans, FontWeight.Normal),
+        Font(R.font.ibm_plex_sans, FontWeight.Medium),
+        Font(R.font.ibm_plex_sans, FontWeight.SemiBold),
+        Font(R.font.ibm_plex_sans, FontWeight.Bold)
+    )
+    val DmSans = FontFamily(
+        Font(R.font.dm_sans, FontWeight.Normal),
+        Font(R.font.dm_sans, FontWeight.Medium),
+        Font(R.font.dm_sans, FontWeight.SemiBold),
+        Font(R.font.dm_sans, FontWeight.Bold)
+    )
+    val Lora = FontFamily(
+        Font(R.font.lora, FontWeight.Normal),
+        Font(R.font.lora, FontWeight.Medium),
+        Font(R.font.lora, FontWeight.SemiBold),
+        Font(R.font.lora, FontWeight.Bold)
+    )
     val JetBrainsMono = FontFamily(
         Font(R.font.jetbrains_mono, FontWeight.Normal),
         Font(R.font.jetbrains_mono, FontWeight.Medium),
@@ -54,6 +78,10 @@ object BytewiseFontFamilies {
 
     fun displayFor(preset: FontPreset): FontFamily = when (preset) {
         FontPreset.ARCHITECTURAL -> SpaceGrotesk
+        FontPreset.INTER_CLEAN -> Inter
+        FontPreset.IBM_PLEX -> IbmPlexSans
+        FontPreset.DM_GEOMETRIC -> DmSans
+        FontPreset.LORA_READER -> Lora
         FontPreset.EDITORIAL_SERIF -> PlayfairDisplay
         FontPreset.CASUAL_ROUNDED -> Nunito
         FontPreset.MONOSPACE -> JetBrainsMono
@@ -63,6 +91,10 @@ object BytewiseFontFamilies {
 
     fun bodyFor(preset: FontPreset): FontFamily = when (preset) {
         FontPreset.ARCHITECTURAL -> PlusJakartaSans
+        FontPreset.INTER_CLEAN -> Inter
+        FontPreset.IBM_PLEX -> IbmPlexSans
+        FontPreset.DM_GEOMETRIC -> DmSans
+        FontPreset.LORA_READER -> Inter
         FontPreset.EDITORIAL_SERIF -> PlusJakartaSans
         FontPreset.CASUAL_ROUNDED -> Nunito
         FontPreset.MONOSPACE -> JetBrainsMono

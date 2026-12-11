@@ -199,7 +199,7 @@ fun SettingsScreen(
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
-                Text("Accent Palette (8 Presets)", style = MaterialTheme.typography.labelLarge)
+                Text("Accent Palette (${AccentPreset.entries.size} Presets · Solid & Blended)", style = MaterialTheme.typography.labelLarge)
                 Spacer(modifier = Modifier.height(8.dp))
 
                 AccentPreset.entries.chunked(2).forEach { pair ->
@@ -250,23 +250,30 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                        if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
                     }
                 }
 
                 ArchitecturalDivider(verticalPadding = 10.dp)
                 SettingSwitchRow(
-                    title = "Multi-Color Accents",
-                    subtitle = "Cycle semantic colors across categories & status badges",
+                    title = "Multi-Color Module Accents",
+                    subtitle = "Distinct domain colours per module (custom per-module colours always apply)",
                     checked = appearance.multiColorAccents,
                     onCheckedChange = { v -> onUpdateAppearance { it.copy(multiColorAccents = v) } }
+                )
+                SettingSwitchRow(
+                    title = "Blended Accent Tints",
+                    subtitle = "Subtly harmonize card surfaces & borders with your secondary accent",
+                    checked = appearance.blendedAccents,
+                    onCheckedChange = { v -> onUpdateAppearance { it.copy(blendedAccents = v) } }
                 )
             }
         }
 
-        // Typography (All 6 Font Presets + Font Scale + Motion)
+        // Typography (All 10 Readable Font Presets + Font Scale + Motion)
         item {
             ArchitecturalCard {
-                SectionHeader(title = "Typography & Motion")
+                SectionHeader(title = "Typography (${FontPreset.entries.size} Fonts) & Motion")
                 Spacer(modifier = Modifier.height(10.dp))
 
                 FontPreset.entries.forEach { font ->
@@ -276,7 +283,8 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onUpdateAppearance { it.copy(fontPreset = font) } },
+                            .clickable { onUpdateAppearance { it.copy(fontPreset = font) } }
+                            .testTag("font_${font.id}"),
                         shape = RoundedCornerShape(12.dp),
                         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(

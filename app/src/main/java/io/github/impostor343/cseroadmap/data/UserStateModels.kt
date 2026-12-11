@@ -3,6 +3,12 @@ package io.github.impostor343.cseroadmap.data
 import io.github.impostor343.cseroadmap.sync.LumaSyncDbHelper
 import io.github.impostor343.cseroadmap.ui.theme.AppearanceSettings
 
+sealed class CurriculumLoadState {
+    data object Loading : CurriculumLoadState()
+    data object Ready : CurriculumLoadState()
+    data class Error(val message: String) : CurriculumLoadState()
+}
+
 enum class SessionStatus(val code: String, val label: String) {
     NOT_STARTED("not-started", "Not Started"),
     IN_PROGRESS("in-progress", "In Progress"),
@@ -88,6 +94,7 @@ data class ModuleStateRecord(
     val status: ModuleTopicStatus = ModuleTopicStatus.NOT_STARTED,
     val holdReason: String = "",
     val notes: String = "",
+    val customColor: String = "",
     val updatedAt: String = ""
 )
 
@@ -96,6 +103,10 @@ data class TopicStateRecord(
     val status: ModuleTopicStatus = ModuleTopicStatus.NOT_STARTED,
     val holdReason: String = "",
     val notes: String = "",
+    val checkedSkillIds: Set<String> = emptySet(),
+    val selfCheckTouched: Boolean = false,
+    val revisionDismissed: Boolean = false,
+    val lastReviewedAt: String = "",
     val updatedAt: String = ""
 )
 
@@ -204,6 +215,45 @@ data class RevisionDueItem(
     val priority: Int // higher = more urgent
 )
 
+data class TopicRevisionItem(
+    val topic: TopicItem,
+    val moduleName: String,
+    val reasons: List<String>,
+    val uncheckedSkills: List<TopicSelfCheckSkill>,
+    val totalSkills: Int,
+    val isExplicitlyFlagged: Boolean,
+    val isKeptForLater: Boolean,
+    val priority: Int
+)
+
+data class ProgressOverviewStats(
+    val completedModules: Int = 0,
+    val inProgressModules: Int = 0,
+    val heldModules: Int = 0,
+    val skippedModules: Int = 0,
+    val notStartedModules: Int = 0,
+    val totalModules: Int = 0,
+    val completedTopics: Int = 0,
+    val inProgressTopics: Int = 0,
+    val totalTopics: Int = 0,
+    val completedSessions: Int = 0,
+    val totalSessions: Int = 0,
+    val revisionTopicsCount: Int = 0,
+    val revisionSessionsCount: Int = 0,
+    val uncheckedSkillsCount: Int = 0
+)
+
+data class ImprovementInsight(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val actionLabel: String,
+    val targetTopicId: String? = null,
+    val targetModuleId: String? = null,
+    val targetDay: Int? = null,
+    val kind: String = "next_step" // weak_skills | revision | held_module | next_step
+)
+
 data class StudyVelocityStats(
     val streakDays: Int = 0,
     val bestStreakDays: Int = 0,
@@ -225,14 +275,17 @@ data class FlashcardItem(
 )
 
 data class BytewiseUiState(
-    val isLoaded: Boolean = false,
+    val loadState: CurriculumLoadState = CurriculumLoadState.Loading,
     val curriculum: CurriculumData = CurriculumData(),
     val library: LibraryCatalog = LibraryCatalog(),
     val questions: List<QuestionItem> = emptyList(),
     val questionsLoaded: Boolean = false,
     val topicProjects: List<TopicProjectItem> = emptyList(),
     val topicProjectsLoaded: Boolean = false,
-    val activeDay: Int = 1,
+    /** Genuine persisted current learning session (never modified by accidental scrolling). */
+    val currentSessionDay: Int = 1,
+    /** Temporary UI browse/scroll position in the session deck (never persisted across restart). */
+    val browsingDay: Int = 1,
     val dailyGoalTarget: Int = 2,
     val completions: List<CompletionRecord> = emptyList(),
     val sessionStates: Map<Int, SessionStateRecord> = emptyMap(),
@@ -249,11 +302,25 @@ data class BytewiseUiState(
     val lumaStatus: LumaSyncDbHelper.SyncStatus = LumaSyncDbHelper.SyncStatus(),
     val focusTimer: FocusTimerState = FocusTimerState(),
     val revisionDue: List<RevisionDueItem> = emptyList(),
+    val topicRevisionList: List<TopicRevisionItem> = emptyList(),
+    val progressOverview: ProgressOverviewStats = ProgressOverviewStats(),
+    val insights: List<ImprovementInsight> = emptyList(),
     val velocity: StudyVelocityStats = StudyVelocityStats(),
     val snackbarMessage: String? = null
 ) {
+    val isLoaded: Boolean get() = loadState is CurriculumLoadState.Ready
+
+    /** Alias kept for compatibility with widgets and recommendations — always reflects genuine currentSessionDay. */
+    val activeDay: Int get() = currentSessionDay
+
     val activeCompletedDays: Set<Int> by lazy {
         completions.asSequence().filter { it.isActive }.map { it.day }.toSet()
+    }
+
+    val moduleColors: Map<String, String> by lazy {
+        moduleStates.mapNotNull { (id, rec) ->
+            rec.customColor.takeIf { it.isNotBlank() }?.let { id to it }
+        }.toMap()
     }
 
     val todayCompletedCount: Int by lazy {
@@ -276,8 +343,52 @@ data class BytewiseUiState(
         return SessionStatus.NOT_STARTED
     }
 
+    /**
+     * Canonical module state: On Hold / Skipped preserve saved progress without resetting completed sessions.
+     * Otherwise reflects Completed (all sessions done), Needs Revision, In Progress (any session done/in progress),
+     * or Not Started.
+     */
+    fun effectiveModuleStatus(moduleId: String): ModuleTopicStatus {
+        val stored = moduleStates[moduleId]?.status
+        if (stored == ModuleTopicStatus.ON_HOLD) return ModuleTopicStatus.ON_HOLD
+        if (stored == ModuleTopicStatus.SKIPPED) return ModuleTopicStatus.SKIPPED
+
+        val modSessions = curriculum.sessionsByModule[moduleId].orEmpty()
+        val doneCount = modSessions.count { isDayCompleted(it.day) }
+        if (modSessions.isNotEmpty() && doneCount == modSessions.size) {
+            return ModuleTopicStatus.COMPLETED
+        }
+        if (stored == ModuleTopicStatus.NEEDS_REVISION) return ModuleTopicStatus.NEEDS_REVISION
+        val anyStarted = doneCount > 0 ||
+            modSessions.any { sessionStates[it.day]?.status == SessionStatus.IN_PROGRESS } ||
+            stored == ModuleTopicStatus.IN_PROGRESS
+        return if (anyStarted) ModuleTopicStatus.IN_PROGRESS else ModuleTopicStatus.NOT_STARTED
+    }
+
+    /**
+     * Canonical topic state:
+     * - Explicit On Hold / Skipped / Completed (user explicitly marked understood) / Needs Revision take priority.
+     * - Checking self-check skills or opening questions NEVER auto-marks a topic Completed; it only puts it In Progress.
+     */
+    fun effectiveTopicStatus(topicId: String): ModuleTopicStatus {
+        val rec = topicStates[topicId]
+        val stored = rec?.status
+        if (stored == ModuleTopicStatus.ON_HOLD) return ModuleTopicStatus.ON_HOLD
+        if (stored == ModuleTopicStatus.SKIPPED) return ModuleTopicStatus.SKIPPED
+        if (stored == ModuleTopicStatus.COMPLETED) return ModuleTopicStatus.COMPLETED
+        if (stored == ModuleTopicStatus.NEEDS_REVISION) return ModuleTopicStatus.NEEDS_REVISION
+
+        val topic = curriculum.topic(topicId)
+        val anyDoneOrStarted = topic?.sessionDays?.any { d ->
+            isDayCompleted(d) || sessionStates[d]?.status == SessionStatus.IN_PROGRESS
+        } == true || (rec != null && (rec.checkedSkillIds.isNotEmpty() || rec.selfCheckTouched)) ||
+            stored == ModuleTopicStatus.IN_PROGRESS
+
+        return if (anyDoneOrStarted) ModuleTopicStatus.IN_PROGRESS else ModuleTopicStatus.NOT_STARTED
+    }
+
     fun isModuleHeldOrSkipped(moduleId: String): Boolean {
-        val st = moduleStates[moduleId]?.status
+        val st = effectiveModuleStatus(moduleId)
         return st == ModuleTopicStatus.ON_HOLD || st == ModuleTopicStatus.SKIPPED
     }
 
@@ -290,19 +401,77 @@ data class BytewiseUiState(
         return tSt == ModuleTopicStatus.ON_HOLD || tSt == ModuleTopicStatus.SKIPPED
     }
 
+    fun isDayEligibleCurrent(day: Int): Boolean {
+        val total = curriculum.sessions.size
+        if (total == 0 || day !in 1..total) return false
+        return !isDayCompleted(day) && !isDayHeldOrSkipped(day)
+    }
+
+    /**
+     * Resolves the genuine current incomplete session day, strictly skipping held/skipped modules,
+     * topics, and sessions. Only falls back to held/completed if NO eligible incomplete session exists anywhere.
+     */
     fun nextIncompleteDay(fromDay: Int = 1): Int {
         val total = curriculum.sessions.size.coerceAtLeast(1)
-        for (d in fromDay.coerceIn(1, total)..total) {
+        val start = fromDay.coerceIn(1, total)
+        for (d in start..total) {
             if (!isDayCompleted(d) && !isDayHeldOrSkipped(d)) return d
         }
-        for (d in 1 until fromDay.coerceIn(1, total)) {
+        for (d in 1 until start) {
             if (!isDayCompleted(d) && !isDayHeldOrSkipped(d)) return d
         }
-        // Fallback: any non-completed day even if on hold
+        // Fallback only if every incomplete session is on hold/skipped
         for (d in 1..total) {
             if (!isDayCompleted(d)) return d
         }
         return total
+    }
+
+    fun resolveCurrentSessionDay(preferredDay: Int? = null): Int {
+        if (preferredDay != null && isDayEligibleCurrent(preferredDay)) {
+            return preferredDay
+        }
+        return nextIncompleteDay(1)
+    }
+
+    /**
+     * Current eligible active module synced with currentSessionDay.
+     * Strictly skips modules placed On Hold, Skipped, or already Completed.
+     */
+    fun currentActiveModule(): ModuleItem? {
+        val curSess = curriculum.session(currentSessionDay)
+        if (curSess != null) {
+            val m = curriculum.module(curSess.moduleId)
+            if (m != null) {
+                val st = effectiveModuleStatus(m.id)
+                if (st != ModuleTopicStatus.ON_HOLD && st != ModuleTopicStatus.SKIPPED && st != ModuleTopicStatus.COMPLETED) {
+                    return m
+                }
+            }
+        }
+        return curriculum.modules.firstOrNull { m ->
+            val st = effectiveModuleStatus(m.id)
+            st != ModuleTopicStatus.ON_HOLD && st != ModuleTopicStatus.SKIPPED && st != ModuleTopicStatus.COMPLETED
+        }
+    }
+
+    /**
+     * Next eligible module after the current active module, skipping On Hold, Skipped, and Completed modules.
+     */
+    fun nextEligibleModule(): ModuleItem? {
+        val current = currentActiveModule()
+        val eligible = curriculum.modules.filter { m ->
+            val st = effectiveModuleStatus(m.id)
+            st != ModuleTopicStatus.ON_HOLD && st != ModuleTopicStatus.SKIPPED && st != ModuleTopicStatus.COMPLETED
+        }
+        if (eligible.isEmpty()) return null
+        if (current == null) return eligible.first()
+        val curIdx = eligible.indexOfFirst { it.id == current.id }
+        return if (curIdx >= 0 && curIdx + 1 < eligible.size) {
+            eligible[curIdx + 1]
+        } else {
+            eligible.firstOrNull { it.id != current.id }
+        }
     }
 
     fun completedCount(): Int = activeCompletedDays.size

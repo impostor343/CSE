@@ -18,6 +18,9 @@ import androidx.core.view.WindowCompat
 
 val LocalReducedMotion = compositionLocalOf { false }
 val LocalMultiColorAccents = compositionLocalOf { true }
+val LocalBlendedAccents = compositionLocalOf { true }
+val LocalAccentPreset = compositionLocalOf { AccentPreset.EUCALYPTUS }
+val LocalModuleCustomColors = compositionLocalOf<Map<String, String>> { emptyMap() }
 val LocalMonoFontFamily = compositionLocalOf<FontFamily> { BytewiseFontFamilies.JetBrainsMono }
 val LocalCardGap = compositionLocalOf<Dp> { 14.dp }
 
@@ -42,6 +45,7 @@ object Spacing {
 @Composable
 fun BytewiseTheme(
     settings: AppearanceSettings,
+    moduleColors: Map<String, String> = emptyMap(),
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -76,6 +80,9 @@ fun BytewiseTheme(
     CompositionLocalProvider(
         LocalReducedMotion provides settings.reducedMotion,
         LocalMultiColorAccents provides settings.multiColorAccents,
+        LocalBlendedAccents provides settings.blendedAccents,
+        LocalAccentPreset provides settings.accentPreset,
+        LocalModuleCustomColors provides moduleColors,
         LocalMonoFontFamily provides BytewiseFontFamilies.JetBrainsMono,
         LocalCardGap provides cardGap
     ) {

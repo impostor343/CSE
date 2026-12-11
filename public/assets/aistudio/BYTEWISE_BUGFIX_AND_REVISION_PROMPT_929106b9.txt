@@ -1,0 +1,96 @@
+BYTEWISE — CURRICULUM STATE, SELF-CHECK & REVISION PROMPT
+
+Audit and improve the existing Bytewise application in the actual
+codebase. Inspect the curriculum data, module/session progression logic,
+persistence, navigation, topic details, question content, and revision
+features before changing anything. Preserve the existing curriculum and
+completed progress. Do not replace real content with sample data or make
+a visual-only prototype.
+
+1.  MODULE HOLD AND CURRENT PROGRESS
+
+-   A module placed On Hold must no longer be treated as the current
+    active module or included as the next module in homepage progress.
+    The homepage should identify the next eligible module, skipping held
+    modules while preserving the held module’s saved progress and
+    status.
+-   Held modules must remain accessible in the module list and can be
+    resumed later. Resuming should restore their previous progress
+    without duplication or resetting completed sessions.
+-   Define and consistently apply clear states such as Not Started, In
+    Progress, On Hold, and Completed. Ensure counts, progress
+    indicators, and “next module” calculations use the correct states.
+
+2.  RESTORE THE CORRECT CURRENT SESSION
+
+-   If the user scrolls through sessions and closes the app, reopening
+    must return to the actual current/incomplete session, not merely the
+    last item that happened to be visible because of accidental
+    scrolling.
+-   Scrolling alone must never mark a session as started, completed,
+    checked, or current. Only explicit user actions may change learning
+    progress.
+-   Persist the genuine current session separately from the temporary
+    scroll position. Restore the current session reliably after app
+    restart and navigation.
+
+3.  REMOVE PERMANENT CURRICULUM LOADING
+
+-   Fix the app repeatedly opening with “Loading Bytewise Curriculum”.
+    Investigate initialization, data loading, network/dependency waits,
+    cache parsing, and error handling.
+-   Show a loading state only while loading is genuinely in progress.
+    Cache valid curriculum data where appropriate, avoid unnecessary
+    reloads, and provide a useful retry/error state if loading fails.
+    Never leave the user stuck on an endless loading screen.
+
+4.  TOPIC QUESTIONS AND SELF-CHECK
+
+-   Restore the topic-specific Questions section in each topic’s
+    details. Questions must correspond to the currently selected topic,
+    not a random or generic topic.
+-   Make each question tappable so the user can open and read it
+    clearly.
+-   Add a practical self-check section with short “Can I do this?”
+    statements or skills relevant to that topic. The user must be able
+    to check or uncheck each skill independently.
+-   Save self-check answers per topic and preserve them after
+    restarting. Do not automatically mark a topic complete just because
+    a question was opened or a skill was checked.
+-   Provide a clear way to mark the topic as understood/completed only
+    after the user’s explicit action. Unchecked or uncertain skills
+    should be eligible for the revision list.
+
+5.  REVISION, INSIGHTS AND CUSTOMISATION
+
+-   Implement a useful Revision List containing topics that the user
+    flags for revision or has incomplete/unchecked self-check skills.
+    Show why each topic is there and allow the user to mark it reviewed,
+    keep it for later, or remove it from the list.
+-   Add a progress overview showing completed modules, sessions, topics,
+    current learning position, and revision workload. Keep all numbers
+    consistent with the actual curriculum data.
+-   Add actionable improvement insights: identify weak or unchecked
+    skills, topics needing revision, and sensible next steps. Do not
+    invent performance scores or claim mastery without evidence.
+-   Allow the user to choose module colours and apply them consistently
+    to module labels, progress indicators, and related UI. Provide
+    sensible defaults and readable contrast.
+
+6.  GENERAL QUALITY AND DELIVERY
+
+-   Fix layout, spacing, hidden buttons, scrolling, stale UI,
+    persistence, and navigation defects discovered during the audit. All
+    actions must update immediately without requiring an app restart.
+-   Use a professional, conventional, readable interface. Avoid crowded
+    dashboards, excessive cards, unnecessary animations, and decorative
+    AI-style elements.
+-   Add tasteful colour palettes, blended accent options, and additional
+    readable fonts while maintaining accessibility and performance.
+-   Preserve existing curriculum content and completed work. Test
+    hold/resume, next-module selection, app restart/current-session
+    restoration, loading/error states, topic questions, self-check
+    persistence, revision-list behavior, and progress calculations.
+-   Provide a concise changed-file summary, test results, and exact
+    build steps. Do not claim tests passed unless they were actually
+    run.

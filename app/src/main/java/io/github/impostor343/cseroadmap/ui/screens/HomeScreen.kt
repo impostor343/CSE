@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -102,8 +103,11 @@ fun HomeScreen(
     onOpenFlashcards: () -> Unit,
     onOpenSessionDetail: (Int) -> Unit,
     onOpenModuleDetail: (String) -> Unit,
+    onOpenTopicDetail: (String) -> Unit,
     onOpenModulePlanner: (String) -> Unit,
-    onSelectDay: (Int) -> Unit,
+    onBrowseDay: (Int) -> Unit,
+    onSetCurrentSessionDay: (Int) -> Unit,
+    onReturnToCurrentSession: () -> Unit,
     onJumpNextIncomplete: () -> Unit,
     onMarkDone: (Int) -> Unit,
     onReopen: (Int) -> Unit,
@@ -111,6 +115,7 @@ fun HomeScreen(
     onSetDailyGoal: (Int) -> Unit,
     onSetSessionStatus: (Int, SessionStatus, String) -> Unit,
     onSetModuleStatus: (String, ModuleTopicStatus, String) -> Unit,
+    onSetModuleColor: (String, String) -> Unit,
     onQuickScheduleDay: (Int, String, String) -> Unit,
     onUnscheduleDay: (Int) -> Unit,
     onSelectTimerDuration: (Int, Int) -> Unit,
@@ -172,9 +177,13 @@ fun HomeScreen(
             0 -> RoadmapHomeTab(
                 uiState = uiState,
                 todayIso = todayIso,
-                onSelectDay = onSelectDay,
+                onBrowseDay = onBrowseDay,
+                onSetCurrentSessionDay = onSetCurrentSessionDay,
+                onReturnToCurrentSession = onReturnToCurrentSession,
                 onJumpNextIncomplete = onJumpNextIncomplete,
                 onOpenSessionDetail = onOpenSessionDetail,
+                onOpenModuleDetail = onOpenModuleDetail,
+                onOpenTopicDetail = onOpenTopicDetail,
                 onOpenFlashcards = onOpenFlashcards,
                 onMarkDone = onMarkDone,
                 onReopen = onReopen,
@@ -194,9 +203,10 @@ fun HomeScreen(
                 onOpenModuleDetail = onOpenModuleDetail,
                 onOpenModulePlanner = onOpenModulePlanner,
                 onOpenSessionDetail = onOpenSessionDetail,
-                onSelectDay = onSelectDay,
+                onBrowseDay = onBrowseDay,
                 onMarkDone = onMarkDone,
-                onSetModuleStatus = onSetModuleStatus
+                onSetModuleStatus = onSetModuleStatus,
+                onSetModuleColor = onSetModuleColor
             )
             2 -> ProjectsHomeTab(
                 uiState = uiState,
@@ -213,9 +223,13 @@ fun HomeScreen(
 private fun RoadmapHomeTab(
     uiState: BytewiseUiState,
     todayIso: String,
-    onSelectDay: (Int) -> Unit,
+    onBrowseDay: (Int) -> Unit,
+    onSetCurrentSessionDay: (Int) -> Unit,
+    onReturnToCurrentSession: () -> Unit,
     onJumpNextIncomplete: () -> Unit,
     onOpenSessionDetail: (Int) -> Unit,
+    onOpenModuleDetail: (String) -> Unit,
+    onOpenTopicDetail: (String) -> Unit,
     onOpenFlashcards: () -> Unit,
     onMarkDone: (Int) -> Unit,
     onReopen: (Int) -> Unit,
@@ -232,8 +246,23 @@ private fun RoadmapHomeTab(
 ) {
     val sessions = uiState.curriculum.sessions
     val totalDays = sessions.size.coerceAtLeast(1)
-    val activeDay = uiState.activeDay.coerceIn(1, totalDays)
+    val browsingDay = uiState.browsingDay.coerceIn(1, totalDays)
+    val currentSessionDay = uiState.currentSessionDay.coerceIn(1, totalDays)
+    val isBrowsingElsewhere = browsingDay != currentSessionDay
     val reducedMotion = LocalReducedMotion.current
+
+    val currentActiveMod = remember(
+        uiState.curriculum,
+        uiState.currentSessionDay,
+        uiState.moduleStates,
+        uiState.completions
+    ) { uiState.currentActiveModule() }
+    val nextEligibleMod = remember(
+        uiState.curriculum,
+        uiState.currentSessionDay,
+        uiState.moduleStates,
+        uiState.completions
+    ) { uiState.nextEligibleModule() }
 
     var showTimer by rememberSaveable { mutableStateOf(false) }
     var holdDialogDay by remember { mutableStateOf<Int?>(null) }
@@ -242,22 +271,22 @@ private fun RoadmapHomeTab(
     var revealDrillAnswer by remember { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(
-        initialPage = (activeDay - 1).coerceIn(0, (sessions.size - 1).coerceAtLeast(0)),
+        initialPage = (browsingDay - 1).coerceIn(0, (sessions.size - 1).coerceAtLeast(0)),
         pageCount = { sessions.size }
     )
 
-    // Sync user swipe -> ViewModel activeDay
+    // Sync user swipe -> ephemeral browsingDay ONLY (never persists or mutates progress!)
     LaunchedEffect(pagerState.settledPage) {
         val swipedDay = pagerState.settledPage + 1
-        if (sessions.isNotEmpty() && swipedDay != uiState.activeDay) {
-            onSelectDay(swipedDay)
+        if (sessions.isNotEmpty() && swipedDay != uiState.browsingDay) {
+            onBrowseDay(swipedDay)
         }
     }
 
-    // Sync external jump -> Pager
-    LaunchedEffect(activeDay, sessions.size) {
+    // Sync programmatic jump -> Pager
+    LaunchedEffect(browsingDay, sessions.size) {
         if (sessions.isEmpty()) return@LaunchedEffect
-        val target = (activeDay - 1).coerceIn(0, sessions.lastIndex)
+        val target = (browsingDay - 1).coerceIn(0, sessions.lastIndex)
         if (pagerState.currentPage != target) {
             if (reducedMotion || abs(pagerState.currentPage - target) > 6) {
                 pagerState.scrollToPage(target)
@@ -293,7 +322,104 @@ private fun RoadmapHomeTab(
             }
         }
 
-        // 2. Pinned Sessions Horizontal Shelf
+        // 2. Synced Current Active Module Strip (always skips held/skipped/completed modules)
+        if (currentActiveMod != null) {
+            item {
+                val (mDone, mTotal, mProg) = uiState.moduleProgress(currentActiveMod.id)
+                val modVisual = rememberModuleVisual(currentActiveMod.id, uiState.curriculum)
+                val mono = LocalMonoFontFamily.current
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    TintedArchitecturalCard(
+                        visual = modVisual,
+                        onClick = { onOpenModuleDetail(currentActiveMod.id) },
+                        contentPadding = PaddingValues(13.dp),
+                        modifier = Modifier.testTag("home_current_module_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                CategoryIconBadge(
+                                    icon = modVisual.icon,
+                                    accent = modVisual.accent,
+                                    contentDescription = "${currentActiveMod.name} icon",
+                                    size = 34.dp,
+                                    iconSize = 17.dp,
+                                    cornerRadius = 10.dp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "CURRENT MODULE",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = modVisual.accent
+                                    )
+                                    Text(
+                                        text = currentActiveMod.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (nextEligibleMod != null) {
+                                        Text(
+                                            text = "Next up: ${nextEligibleMod.name}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "$mDone/$mTotal",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = mono,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = modVisual.accent
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(7.dp))
+                        ThinProgressBar(progress = mProg, color = modVisual.accent, height = 4.dp)
+
+                        if (isBrowsingElsewhere) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TonalButton(
+                                    text = "Back to Current",
+                                    icon = Icons.Default.MyLocation,
+                                    accentColor = modVisual.accent,
+                                    onClick = onReturnToCurrentSession,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("home_back_to_current_btn")
+                                )
+                                SecondaryOutlinedButton(
+                                    text = "Set Viewed Current",
+                                    onClick = { onSetCurrentSessionDay(browsingDay) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("home_set_current_btn")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Pinned Sessions Horizontal Shelf
         if (uiState.pinnedDays.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -312,13 +438,13 @@ private fun RoadmapHomeTab(
                                 modifier = Modifier
                                     .width(188.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .clickable { onSelectDay(pinnedDay) }
+                                    .clickable { onBrowseDay(pinnedDay) }
                                     .testTag("pinned_card_$pinnedDay"),
                                 shape = RoundedCornerShape(16.dp),
                                 color = visual.cardSurface,
                                 border = BorderStroke(
-                                    if (pinnedDay == activeDay) 1.3.dp else 0.85.dp,
-                                    if (pinnedDay == activeDay) visual.accent else visual.cardBorder
+                                    if (pinnedDay == browsingDay) 1.3.dp else 0.85.dp,
+                                    if (pinnedDay == browsingDay) visual.accent else visual.cardBorder
                                 )
                             ) {
                                 Column(modifier = Modifier.padding(12.dp)) {
@@ -379,7 +505,7 @@ private fun RoadmapHomeTab(
             }
         }
 
-        // 3. Swipeable Session Card Deck (HorizontalPager with peek edges + module color tints + real module icons)
+        // 4. Swipeable Session Card Deck (HorizontalPager — browsing only, never auto-mutates progress)
         if (sessions.isNotEmpty()) {
             item {
                 HorizontalPager(
@@ -411,10 +537,13 @@ private fun RoadmapHomeTab(
                         totalSessions = totalDays,
                         uiState = uiState,
                         isCurrentPage = page == pagerState.currentPage,
-                        showTimer = showTimer && session.day == activeDay,
+                        isGenuineCurrentSession = session.day == currentSessionDay,
+                        showTimer = showTimer && session.day == browsingDay,
                         modifier = cardModifier,
                         onToggleTimerVisibility = { showTimer = !showTimer },
                         onOpenDetail = { onOpenSessionDetail(session.day) },
+                        onOpenModule = { onOpenModuleDetail(session.moduleId) },
+                        onOpenTopic = { onOpenTopicDetail(session.topicId) },
                         onMarkDone = { onMarkDone(session.day) },
                         onReopen = { onReopen(session.day) },
                         onTogglePin = { onTogglePin(session.day) },
@@ -432,15 +561,15 @@ private fun RoadmapHomeTab(
                         onSelectTimerDuration = { min -> onSelectTimerDuration(min, session.day) },
                         onToggleTimer = { onToggleTimer(session.day) },
                         onResetTimer = { onResetTimer(session.day) },
-                        onPrev = { if (session.day > 1) onSelectDay(session.day - 1) },
+                        onPrev = { if (session.day > 1) onBrowseDay(session.day - 1) },
                         onNextUp = onJumpNextIncomplete,
-                        onNext = { if (session.day < totalDays) onSelectDay(session.day + 1) }
+                        onNext = { if (session.day < totalDays) onBrowseDay(session.day + 1) }
                     )
                 }
             }
         }
 
-        // 4. Today's Scheduled Banner (with module icons & category tint)
+        // 5. Today's Scheduled Banner
         if (todayPlanned.isNotEmpty()) {
             item {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -455,7 +584,7 @@ private fun RoadmapHomeTab(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelectDay(item.day) }
+                                    .clickable { onBrowseDay(item.day) }
                                     .padding(vertical = 6.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -508,7 +637,7 @@ private fun RoadmapHomeTab(
             }
         }
 
-        // 5. Spaced-Repetition Revision Radar
+        // 6. Spaced-Repetition Revision Radar
         if (uiState.revisionDue.isNotEmpty()) {
             item {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -571,7 +700,7 @@ private fun RoadmapHomeTab(
             }
         }
 
-        // 6. Surprise Me Quick Recall Drill Card
+        // 7. Surprise Me Quick Recall Drill Card
         item {
             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                 ArchitecturalCard(
@@ -763,10 +892,13 @@ private fun SwipeableSessionHeroCard(
     totalSessions: Int,
     uiState: BytewiseUiState,
     isCurrentPage: Boolean,
+    isGenuineCurrentSession: Boolean,
     showTimer: Boolean,
     modifier: Modifier = Modifier,
     onToggleTimerVisibility: () -> Unit,
     onOpenDetail: () -> Unit,
+    onOpenModule: () -> Unit,
+    onOpenTopic: () -> Unit,
     onMarkDone: () -> Unit,
     onReopen: () -> Unit,
     onTogglePin: () -> Unit,
@@ -796,7 +928,7 @@ private fun SwipeableSessionHeroCard(
         visual = visual,
         modifier = modifier.then(if (isCurrentPage) Modifier.testTag("hero_session_card") else Modifier)
     ) {
-        // Module Icon Emblem + Module & Phase + Pin + Status Badge
+        // Module Icon Emblem + Module & Topic + Pin + Status Badge
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -810,7 +942,7 @@ private fun SwipeableSessionHeroCard(
                     icon = visual.icon,
                     contentDescription = "${session.moduleName} icon",
                     accentColor = visual.accent,
-                    onTap = onOpenDetail
+                    onTap = onOpenModule
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -819,14 +951,20 @@ private fun SwipeableSessionHeroCard(
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = visual.accent,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onOpenModule)
                     )
                     Text(
                         text = session.topicName.ifBlank { session.phase },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onOpenTopic)
                     )
                 }
             }
@@ -890,6 +1028,9 @@ private fun SwipeableSessionHeroCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (isGenuineCurrentSession) {
+                PillBadge(text = "Current", color = PrecisionAccents.Emerald)
+            }
             if (session.phase.isNotBlank()) {
                 PillBadge(text = session.phase, color = visual.accent)
             }
@@ -1074,7 +1215,7 @@ private fun SwipeableSessionHeroCard(
             )
             Spacer(modifier = Modifier.width(5.dp))
             Text(
-                text = "Swipe cards left or right · ${session.day} / $totalSessions",
+                text = "Swipe to browse · ${session.day} / $totalSessions",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
             )

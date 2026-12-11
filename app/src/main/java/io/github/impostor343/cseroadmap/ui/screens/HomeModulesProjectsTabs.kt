@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -66,6 +67,7 @@ import io.github.impostor343.cseroadmap.ui.components.BytewiseIconsAndColors
 import io.github.impostor343.cseroadmap.ui.components.CategoryIconBadge
 import io.github.impostor343.cseroadmap.ui.components.CategoryVisual
 import io.github.impostor343.cseroadmap.ui.components.EmptyStateCard
+import io.github.impostor343.cseroadmap.ui.components.ModuleColorPickerDialog
 import io.github.impostor343.cseroadmap.ui.components.PillBadge
 import io.github.impostor343.cseroadmap.ui.components.RecessedSegmentedControl
 import io.github.impostor343.cseroadmap.ui.components.SecondaryOutlinedButton
@@ -81,6 +83,7 @@ import io.github.impostor343.cseroadmap.ui.theme.PrecisionAccents
 
 /**
  * Modules Tab: Vertical scroll for modules, with always-ready horizontal scroll for sessions inside each module.
+ * Supports canonical module states (Active / On Hold / Skipped / Completed / All) and custom per-module colours.
  */
 @Composable
 internal fun ModulesHomeTab(
@@ -88,21 +91,24 @@ internal fun ModulesHomeTab(
     onOpenModuleDetail: (String) -> Unit,
     onOpenModulePlanner: (String) -> Unit,
     onOpenSessionDetail: (Int) -> Unit,
-    onSelectDay: (Int) -> Unit,
+    onBrowseDay: (Int) -> Unit,
     onMarkDone: (Int) -> Unit,
-    onSetModuleStatus: (String, ModuleTopicStatus, String) -> Unit
+    onSetModuleStatus: (String, ModuleTopicStatus, String) -> Unit,
+    onSetModuleColor: (String, String) -> Unit
 ) {
-    var filterIdx by rememberSaveable { mutableIntStateOf(0) } // 0 Active, 1 On Hold, 2 Skipped, 3 All
+    var filterIdx by rememberSaveable { mutableIntStateOf(0) } // 0 Active, 1 On Hold, 2 Skipped, 3 Done, 4 All
     var expandedId by remember { mutableStateOf<String?>(null) }
     var holdDialogModule by remember { mutableStateOf<ModuleItem?>(null) }
+    var colorPickerModule by remember { mutableStateOf<ModuleItem?>(null) }
 
-    val filtered = remember(uiState.curriculum.modules, uiState.moduleStates, filterIdx) {
+    val filtered = remember(uiState.curriculum.modules, uiState.moduleStates, uiState.completions, filterIdx) {
         uiState.curriculum.modules.filter { mod ->
-            val st = uiState.moduleStates[mod.id]?.status ?: ModuleTopicStatus.NOT_STARTED
+            val st = uiState.effectiveModuleStatus(mod.id)
             when (filterIdx) {
-                0 -> st != ModuleTopicStatus.ON_HOLD && st != ModuleTopicStatus.SKIPPED
+                0 -> st != ModuleTopicStatus.ON_HOLD && st != ModuleTopicStatus.SKIPPED && st != ModuleTopicStatus.COMPLETED
                 1 -> st == ModuleTopicStatus.ON_HOLD
                 2 -> st == ModuleTopicStatus.SKIPPED
+                3 -> st == ModuleTopicStatus.COMPLETED
                 else -> true
             }
         }
@@ -119,7 +125,7 @@ internal fun ModulesHomeTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 RecessedSegmentedControl(
-                    options = listOf("Active", "On Hold", "Skipped", "All"),
+                    options = listOf("Active", "Hold", "Skip", "Done", "All"),
                     selectedIndex = filterIdx,
                     onSelect = { filterIdx = it }
                 )
@@ -152,9 +158,10 @@ internal fun ModulesHomeTab(
                         onOpenModuleDetail = { onOpenModuleDetail(mod.id) },
                         onOpenModulePlanner = { onOpenModulePlanner(mod.id) },
                         onOpenSessionDetail = onOpenSessionDetail,
-                        onSelectDay = onSelectDay,
+                        onBrowseDay = onBrowseDay,
                         onMarkDone = onMarkDone,
                         onHoldModule = { holdDialogModule = mod },
+                        onOpenColorPicker = { colorPickerModule = mod },
                         onSetModuleStatus = { st, r -> onSetModuleStatus(mod.id, st, r) }
                     )
                 }
@@ -173,6 +180,15 @@ internal fun ModulesHomeTab(
             }
         )
     }
+
+    colorPickerModule?.let { mod ->
+        ModuleColorPickerDialog(
+            moduleName = mod.name,
+            selectedColorId = uiState.moduleStates[mod.id]?.customColor.orEmpty(),
+            onSelectColor = { colorId -> onSetModuleColor(mod.id, colorId) },
+            onDismiss = { colorPickerModule = null }
+        )
+    }
 }
 
 @Composable
@@ -184,14 +200,16 @@ private fun ModuleVerticalRowCard(
     onOpenModuleDetail: () -> Unit,
     onOpenModulePlanner: () -> Unit,
     onOpenSessionDetail: (Int) -> Unit,
-    onSelectDay: (Int) -> Unit,
+    onBrowseDay: (Int) -> Unit,
     onMarkDone: (Int) -> Unit,
     onHoldModule: () -> Unit,
+    onOpenColorPicker: () -> Unit,
     onSetModuleStatus: (ModuleTopicStatus, String) -> Unit
 ) {
     val (done, total, prog) = uiState.moduleProgress(mod.id)
     val mState = uiState.moduleStates[mod.id]
-    val mStatus = mState?.status ?: ModuleTopicStatus.NOT_STARTED
+    val mStatus = uiState.effectiveModuleStatus(mod.id)
+    val isCurrentActive = uiState.currentActiveModule()?.id == mod.id
     val hasPlan = uiState.modulePlans.containsKey(mod.id)
     val modSessions = uiState.curriculum.sessionsByModule[mod.id].orEmpty()
     val visual = rememberModuleVisual(mod.id, uiState.curriculum)
@@ -224,13 +242,22 @@ private fun ModuleVerticalRowCard(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = mod.phase,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = visual.accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = mod.phase,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = visual.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isCurrentActive) {
+                            PillBadge(text = "Current", color = PrecisionAccents.Emerald)
+                        }
+                    }
                     Text(
                         text = mod.name,
                         style = MaterialTheme.typography.titleMedium,
@@ -241,18 +268,21 @@ private fun ModuleVerticalRowCard(
             }
             Spacer(modifier = Modifier.width(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (mStatus == ModuleTopicStatus.ON_HOLD) {
-                    PillBadge(text = "On Hold", color = PrecisionAccents.WarmOrange)
-                } else if (mStatus == ModuleTopicStatus.SKIPPED) {
-                    PillBadge(text = "Skipped", color = PrecisionAccents.NeutralGrey)
-                } else if (hasPlan) {
-                    PillBadge(text = "Planned", color = PrecisionAccents.Violet)
-                } else {
-                    Text(
-                        text = "$done/$total",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono, fontWeight = FontWeight.Bold),
-                        color = visual.accent
-                    )
+                when (mStatus) {
+                    ModuleTopicStatus.ON_HOLD -> PillBadge(text = "On Hold", color = PrecisionAccents.WarmOrange)
+                    ModuleTopicStatus.SKIPPED -> PillBadge(text = "Skipped", color = PrecisionAccents.NeutralGrey)
+                    ModuleTopicStatus.COMPLETED -> PillBadge(text = "Completed", color = PrecisionAccents.Emerald)
+                    else -> {
+                        if (hasPlan) {
+                            PillBadge(text = "Planned", color = PrecisionAccents.Violet)
+                        } else {
+                            Text(
+                                text = "$done/$total",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono, fontWeight = FontWeight.Bold),
+                                color = visual.accent
+                            )
+                        }
+                    }
                 }
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -268,10 +298,15 @@ private fun ModuleVerticalRowCard(
             color = if (mStatus == ModuleTopicStatus.ON_HOLD) PrecisionAccents.WarmOrange else visual.accent
         )
 
-        if (mStatus == ModuleTopicStatus.ON_HOLD && !mState?.holdReason.isNullOrBlank()) {
+        if (mStatus == ModuleTopicStatus.ON_HOLD) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Hold note: ${mState?.holdReason}",
+                text = buildString {
+                    append("$done/$total sessions preserved")
+                    if (!mState?.holdReason.isNullOrBlank()) {
+                        append(" · ${mState?.holdReason}")
+                    }
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = PrecisionAccents.WarmOrange
             )
@@ -290,7 +325,7 @@ private fun ModuleVerticalRowCard(
                         uiState = uiState,
                         visual = visual,
                         onOpen = {
-                            onSelectDay(s.day)
+                            onBrowseDay(s.day)
                             onOpenSessionDetail(s.day)
                         },
                         onQuickDone = { onMarkDone(s.day) }
@@ -299,7 +334,7 @@ private fun ModuleVerticalRowCard(
             }
         }
 
-        // Quick Topics + Plan bar + expandable Hold/Skip controls
+        // Expandable Topics, Plan, Colour, Hold/Resume, Skip controls
         AnimatedVisibility(visible = expanded) {
             Column(modifier = Modifier.padding(top = 10.dp)) {
                 if (mod.overview.isNotBlank()) {
@@ -318,16 +353,22 @@ private fun ModuleVerticalRowCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     TonalButton(
-                        text = if (hasPlan) "Edit Plan" else "Plan Dates",
-                        icon = Icons.Default.CalendarMonth,
-                        onClick = onOpenModulePlanner,
+                        text = "Topics",
+                        onClick = onOpenModuleDetail,
                         accentColor = visual.accent,
                         modifier = Modifier.weight(1f)
                     )
                     SecondaryOutlinedButton(
-                        text = "Topics",
-                        onClick = onOpenModuleDetail,
+                        text = if (hasPlan) "Edit Plan" else "Plan",
+                        icon = Icons.Default.CalendarMonth,
+                        onClick = onOpenModulePlanner,
                         modifier = Modifier.weight(1f)
+                    )
+                    SecondaryOutlinedButton(
+                        text = "Colour",
+                        icon = Icons.Default.Palette,
+                        onClick = onOpenColorPicker,
+                        modifier = Modifier.testTag("module_colour_btn_${mod.id}")
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -336,18 +377,23 @@ private fun ModuleVerticalRowCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (mStatus == ModuleTopicStatus.ON_HOLD) {
-                        SecondaryOutlinedButton(
-                            text = "Resume",
+                        TonalButton(
+                            text = "Resume Module",
                             icon = Icons.Default.PlayArrow,
+                            accentColor = PrecisionAccents.Emerald,
                             onClick = { onSetModuleStatus(ModuleTopicStatus.IN_PROGRESS, "") },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("module_resume_btn_${mod.id}")
                         )
                     } else {
                         SecondaryOutlinedButton(
                             text = "Hold",
                             icon = Icons.Default.PauseCircle,
                             onClick = onHoldModule,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("module_hold_btn_${mod.id}")
                         )
                     }
                     if (mStatus == ModuleTopicStatus.SKIPPED) {
@@ -510,7 +556,6 @@ internal fun ProjectsHomeTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.testTag("projects_vertical_list")
     ) {
-        // Tier Filter Strip
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 LazyRow(
@@ -699,7 +744,6 @@ private fun ProjectVerticalRowCard(
         visual = visual,
         contentPadding = PaddingValues(14.dp)
     ) {
-        // Clickable Header (toggles Dev Log & Notes controls)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -793,7 +837,6 @@ private fun ProjectVerticalRowCard(
                 color = visual.accent
             )
 
-            // Always visible horizontally scrollable Versions row inside every Project card
             Spacer(modifier = Modifier.height(10.dp))
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

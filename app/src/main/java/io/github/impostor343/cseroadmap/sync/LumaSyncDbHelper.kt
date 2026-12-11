@@ -944,6 +944,16 @@ class LumaSyncDbHelper private constructor(context: Context) :
                 instance ?: LumaSyncDbHelper(context.applicationContext).also { instance = it }
             }
 
+        fun resetInstanceForTesting() {
+            synchronized(this) {
+                try {
+                    instance?.close()
+                } catch (_: Exception) {
+                }
+                instance = null
+            }
+        }
+
         fun nowIso(): String {
             val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             fmt.timeZone = TimeZone.getTimeZone("UTC")

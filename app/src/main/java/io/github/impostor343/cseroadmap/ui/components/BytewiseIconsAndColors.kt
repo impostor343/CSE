@@ -2,10 +2,25 @@ package io.github.impostor343.cseroadmap.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -21,6 +36,7 @@ import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
@@ -38,6 +54,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
@@ -52,22 +69,34 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.Work
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.impostor343.cseroadmap.data.CurriculumData
 import io.github.impostor343.cseroadmap.data.ProjectItem
 import io.github.impostor343.cseroadmap.data.SessionStatus
+import io.github.impostor343.cseroadmap.ui.theme.LocalAccentPreset
+import io.github.impostor343.cseroadmap.ui.theme.LocalBlendedAccents
+import io.github.impostor343.cseroadmap.ui.theme.LocalModuleCustomColors
 import io.github.impostor343.cseroadmap.ui.theme.LocalMultiColorAccents
+import io.github.impostor343.cseroadmap.ui.theme.ModuleColorSwatch
 import io.github.impostor343.cseroadmap.ui.theme.PrecisionAccents
 
 /**
@@ -122,10 +151,14 @@ object BytewiseIconsAndColors {
         moduleId: String,
         iconKey: String,
         multiColor: Boolean,
-        fallbackPrimary: Color
+        fallbackPrimary: Color,
+        customColorId: String? = null,
+        isDark: Boolean = false
     ): Color {
+        val custom = ModuleColorSwatch.fromId(customColorId)
+        if (custom != null) return custom.resolve(isDark)
         if (!multiColor) return fallbackPrimary
-        val byIcon = when (iconKey.lowercase()) {
+        return when (iconKey.lowercase()) {
             "branch" -> PrecisionAccents.Coral
             "code" -> PrecisionAccents.RoyalBlue
             "box" -> PrecisionAccents.Violet
@@ -152,13 +185,10 @@ object BytewiseIconsAndColors {
                 PrecisionAccents.forIndex(num, true, fallbackPrimary)
             }
         }
-        return byIcon
     }
 
     /**
-     * Unique semantic icon + signature color for every project in the 25-project catalogue,
-     * preserving DESIGN_SPEC.md project color conventions (Guessing Game blue, Banking emerald,
-     * Smart Library violet, Inventory orange, Task REST API teal, Semester Planner Android pink, etc.).
+     * Unique semantic icon + signature color for every project in the 25-project catalogue.
      */
     fun projectIconAndAccent(
         project: ProjectItem,
@@ -230,18 +260,24 @@ fun rememberModuleVisual(
     curriculum: CurriculumData
 ): CategoryVisual {
     val multiColor = LocalMultiColorAccents.current
+    val blended = LocalBlendedAccents.current || LocalAccentPreset.current.isBlended
+    val customColors = LocalModuleCustomColors.current
     val surface = MaterialTheme.colorScheme.surface
+    val secondary = MaterialTheme.colorScheme.secondary
     val isDark = surface.luminance() < 0.25f
     val iconKey = curriculum.moduleIconKey(moduleId)
     val accent = BytewiseIconsAndColors.accentForModule(
         moduleId = moduleId,
         iconKey = iconKey,
         multiColor = multiColor,
-        fallbackPrimary = MaterialTheme.colorScheme.primary
+        fallbackPrimary = MaterialTheme.colorScheme.primary,
+        customColorId = customColors[moduleId],
+        isDark = isDark
     )
-    val tintAlpha = if (isDark) 0.085f else 0.045f
-    val cardSurface = accent.copy(alpha = tintAlpha).compositeOver(surface)
-    val cardBorder = accent.copy(alpha = if (isDark) 0.34f else 0.26f)
+    val tintSource = if (blended) lerp(accent, secondary, 0.14f) else accent
+    val tintAlpha = if (isDark) 0.09f else 0.048f
+    val cardSurface = tintSource.copy(alpha = tintAlpha).compositeOver(surface)
+    val cardBorder = tintSource.copy(alpha = if (isDark) 0.34f else 0.26f)
     val badgeBg = accent.copy(alpha = if (isDark) 0.18f else 0.12f)
     return CategoryVisual(
         icon = BytewiseIconsAndColors.iconForKey(iconKey),
@@ -259,21 +295,27 @@ fun rememberTopicVisual(
     curriculum: CurriculumData
 ): CategoryVisual {
     val multiColor = LocalMultiColorAccents.current
+    val blended = LocalBlendedAccents.current || LocalAccentPreset.current.isBlended
+    val customColors = LocalModuleCustomColors.current
     val surface = MaterialTheme.colorScheme.surface
+    val secondary = MaterialTheme.colorScheme.secondary
     val isDark = surface.luminance() < 0.25f
     val iconKey = curriculum.topicIconKey(topicId, moduleId)
     val accent = BytewiseIconsAndColors.accentForModule(
         moduleId = moduleId,
         iconKey = iconKey,
         multiColor = multiColor,
-        fallbackPrimary = MaterialTheme.colorScheme.secondary
+        fallbackPrimary = MaterialTheme.colorScheme.secondary,
+        customColorId = customColors[moduleId],
+        isDark = isDark
     )
-    val tintAlpha = if (isDark) 0.08f else 0.04f
+    val tintSource = if (blended) lerp(accent, secondary, 0.12f) else accent
+    val tintAlpha = if (isDark) 0.085f else 0.042f
     return CategoryVisual(
         icon = BytewiseIconsAndColors.iconForKey(iconKey),
         accent = accent,
-        cardSurface = accent.copy(alpha = tintAlpha).compositeOver(surface),
-        cardBorder = accent.copy(alpha = if (isDark) 0.30f else 0.24f),
+        cardSurface = tintSource.copy(alpha = tintAlpha).compositeOver(surface),
+        cardBorder = tintSource.copy(alpha = if (isDark) 0.30f else 0.24f),
         badgeBg = accent.copy(alpha = if (isDark) 0.17f else 0.11f)
     )
 }
@@ -284,7 +326,9 @@ fun rememberProjectVisual(
     index: Int
 ): CategoryVisual {
     val multiColor = LocalMultiColorAccents.current
+    val blended = LocalBlendedAccents.current || LocalAccentPreset.current.isBlended
     val surface = MaterialTheme.colorScheme.surface
+    val secondary = MaterialTheme.colorScheme.secondary
     val isDark = surface.luminance() < 0.25f
     val (icon, accent) = BytewiseIconsAndColors.projectIconAndAccent(
         project = project,
@@ -292,12 +336,13 @@ fun rememberProjectVisual(
         multiColor = multiColor,
         fallbackPrimary = MaterialTheme.colorScheme.primary
     )
+    val tintSource = if (blended) lerp(accent, secondary, 0.12f) else accent
     val tintAlpha = if (isDark) 0.09f else 0.05f
     return CategoryVisual(
         icon = icon,
         accent = accent,
-        cardSurface = accent.copy(alpha = tintAlpha).compositeOver(surface),
-        cardBorder = accent.copy(alpha = if (isDark) 0.35f else 0.27f),
+        cardSurface = tintSource.copy(alpha = tintAlpha).compositeOver(surface),
+        cardBorder = tintSource.copy(alpha = if (isDark) 0.35f else 0.27f),
         badgeBg = accent.copy(alpha = if (isDark) 0.18f else 0.12f)
     )
 }
@@ -352,5 +397,178 @@ fun TintedArchitecturalCard(
         borderColor = visual.cardBorder,
         contentPadding = contentPadding,
         content = content
+    )
+}
+
+/**
+ * Reusable architectural colour picker dialog for assigning a custom colour to any module.
+ */
+@Composable
+fun ModuleColorPickerDialog(
+    moduleName: String,
+    selectedColorId: String,
+    onSelectColor: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.25f
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Module Colour",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = moduleName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selectedColorId.isBlank()) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    },
+                    border = BorderStroke(
+                        width = if (selectedColorId.isBlank()) 1.2.dp else 0.8.dp,
+                        color = if (selectedColorId.isBlank()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            onSelectColor("")
+                            onDismiss()
+                        }
+                        .testTag("module_color_auto")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.RestartAlt,
+                                contentDescription = "Default module colour",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Auto Domain Colour",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (selectedColorId.isBlank()) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 310.dp)
+                ) {
+                    items(ModuleColorSwatch.entries, key = { it.id }) { swatch ->
+                        val swatchColor = swatch.resolve(isDark)
+                        val isSelected = selectedColorId == swatch.id
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) {
+                                swatchColor.copy(alpha = if (isDark) 0.22f else 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 1.3.dp else 0.8.dp,
+                                color = if (isSelected) swatchColor else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onSelectColor(swatch.id)
+                                    onDismiss()
+                                }
+                                .testTag("module_color_${swatch.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(swatchColor)
+                                            .border(0.7.dp, Color.Black.copy(alpha = 0.14f), CircleShape)
+                                    )
+                                    Text(
+                                        text = swatch.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selected",
+                                        tint = swatchColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
     )
 }

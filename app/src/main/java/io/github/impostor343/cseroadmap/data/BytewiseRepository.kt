@@ -7,6 +7,7 @@ import io.github.impostor343.cseroadmap.sync.LumaSyncContract
 import io.github.impostor343.cseroadmap.sync.LumaSyncDbHelper
 import io.github.impostor343.cseroadmap.sync.LumaSyncDispatcher
 import io.github.impostor343.cseroadmap.ui.theme.AppearanceSettings
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,11 +28,19 @@ import kotlin.math.ceil
 /**
  * Central application repository owning curriculum state, durable SQLite user state,
  * 100% offline two-way Luma IPC sync (v1 + v2 with echo-loop prevention),
- * Revision Radar, Study Velocity forecast, Focus Study Timer, and widget updates.
+ * Revision List & Spaced-Repetition Radar, Study Velocity forecast, Focus Study Timer,
+ * module colour overrides, and widget updates.
  */
-class BytewiseRepository(private val appContext: Context) {
+class BytewiseRepository(
+    private val appContext: Context,
+    autoInitialize: Boolean = true,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val curriculumLoader: suspend (Context) -> CurriculumData = {
+        CurriculumAssetLoader.loadCoreCurriculum(it)
+    }
+) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val localStore = BytewiseLocalStore.getInstance(appContext)
     private val syncDb = LumaSyncDbHelper.getInstance(appContext)
 
@@ -45,79 +54,141 @@ class BytewiseRepository(private val appContext: Context) {
     private var questionsLoadStarted = false
     private var topicProjectsLoadStarted = false
 
+    companion object {
+        private const val META_CURRENT_SESSION_DAY = "current_session_day"
+        private const val META_LEGACY_ACTIVE_DAY = "active_day"
+        private const val META_DAILY_GOAL = "daily_goal_target"
+    }
+
     init {
         LumaSyncDispatcher.onInboundEventsAvailable = {
             scope.launch { drainInboundLumaEventsInternal() }
         }
-        scope.launch { initialize() }
+        if (autoInitialize) {
+            scope.launch { initializeAndAwait() }
+        }
     }
 
-    private suspend fun initialize() {
-        val curriculum = CurriculumAssetLoader.loadCoreCurriculum(appContext)
-        val library = CurriculumAssetLoader.loadLibraryCatalog(appContext)
-        val completions = localStore.loadCompletions()
-        val sessionStates = localStore.loadSessionStates()
-        val moduleStates = localStore.loadModuleStates()
-        val topicStates = localStore.loadTopicStates()
-        val projectStates = localStore.loadProjectStates()
-        val milestoneStates = localStore.loadMilestoneStates()
-        val practiceStates = localStore.loadPracticeStates()
-        val modulePlans = localStore.loadModulePlans()
-        val lumaMeta = localStore.loadLumaSessionMeta()
-        val resourceStates = localStore.loadResourceStates()
-        val appearance = localStore.loadAppearance()
-        val reminders = localStore.loadReminders()
-
-        val initialState = BytewiseUiState(
-            isLoaded = true,
-            curriculum = curriculum,
-            library = library,
-            completions = completions,
-            sessionStates = sessionStates,
-            moduleStates = moduleStates,
-            topicStates = topicStates,
-            projectStates = projectStates,
-            milestoneStates = milestoneStates,
-            practiceStates = practiceStates,
-            modulePlans = modulePlans,
-            lumaMeta = lumaMeta,
-            resourceStates = resourceStates,
-            appearance = appearance,
-            reminders = reminders,
-            lumaStatus = syncDb.getStatus(appContext)
-        )
-
-        val savedDay = localStore.getMeta("active_day").toIntOrNull()
-        val savedGoal = localStore.getMeta("daily_goal_target").toIntOrNull()?.coerceIn(1, 10) ?: 2
-        val startDay = if (savedDay != null && savedDay in 1..curriculum.sessions.size.coerceAtLeast(1)) {
-            savedDay
-        } else {
-            initialState.nextIncompleteDay(1)
+    suspend fun initializeAndAwait() {
+        if (_state.value.loadState !is CurriculumLoadState.Ready) {
+            _state.update { it.copy(loadState = CurriculumLoadState.Loading) }
         }
+        try {
+            val curriculum = curriculumLoader(appContext)
+            if (curriculum.sessions.isEmpty()) {
+                throw IllegalStateException("Curriculum data is empty.")
+            }
+            val library = try {
+                CurriculumAssetLoader.loadLibraryCatalog(appContext)
+            } catch (_: Exception) {
+                LibraryCatalog()
+            }
+            val cachedQuestions = CurriculumAssetLoader.peekCachedQuestions()
+            val completions = localStore.loadCompletions()
+            val sessionStates = localStore.loadSessionStates()
+            val moduleStates = localStore.loadModuleStates()
+            val topicStates = localStore.loadTopicStates()
+            val projectStates = localStore.loadProjectStates()
+            val milestoneStates = localStore.loadMilestoneStates()
+            val practiceStates = localStore.loadPracticeStates()
+            val modulePlans = localStore.loadModulePlans()
+            val lumaMeta = localStore.loadLumaSessionMeta()
+            val resourceStates = localStore.loadResourceStates()
+            val appearance = localStore.loadAppearance()
+            val reminders = localStore.loadReminders()
+            val syncStatus = try {
+                syncDb.getStatus(appContext)
+            } catch (_: Exception) {
+                LumaSyncDbHelper.SyncStatus()
+            }
 
-        val withAnalytics = initialState.copy(
-            activeDay = startDay,
-            dailyGoalTarget = savedGoal,
-            revisionDue = computeRevisionDue(curriculum, completions, sessionStates, topicStates),
-            velocity = computeVelocity(curriculum, completions, sessionStates)
-        )
-        _state.value = withAnalytics
+            val baseState = BytewiseUiState(
+                loadState = CurriculumLoadState.Ready,
+                curriculum = curriculum,
+                library = library,
+                questions = cachedQuestions ?: emptyList(),
+                questionsLoaded = cachedQuestions != null,
+                completions = completions,
+                sessionStates = sessionStates,
+                moduleStates = moduleStates,
+                topicStates = topicStates,
+                projectStates = projectStates,
+                milestoneStates = milestoneStates,
+                practiceStates = practiceStates,
+                modulePlans = modulePlans,
+                lumaMeta = lumaMeta,
+                resourceStates = resourceStates,
+                appearance = appearance,
+                reminders = reminders,
+                lumaStatus = syncStatus
+            )
 
-        // Sync snapshot & plans mirror to Luma SQLite provider on startup
-        syncFullMirrorToLuma(reason = "app-startup", forceReset = false)
-        // Drain any inbound Luma events and kick off catch-up pull + outbound flush
-        drainInboundLumaEventsInternal()
-        LumaSyncDispatcher.pullFromLumaAsync(appContext)
-        LumaSyncDispatcher.flushAsync(appContext, forceImmediate = false)
-        notifyWidgets()
+            // Restore genuine current session (separate from ephemeral scroll position).
+            // Always validate eligibility so completed or held/skipped modules/sessions are skipped.
+            val savedCurrentDay = localStore.getMeta(META_CURRENT_SESSION_DAY).toIntOrNull()
+                ?: localStore.getMeta(META_LEGACY_ACTIVE_DAY).toIntOrNull()
+            val resolvedCurrentDay = baseState.resolveCurrentSessionDay(savedCurrentDay)
+            if (savedCurrentDay != resolvedCurrentDay) {
+                localStore.putMeta(META_CURRENT_SESSION_DAY, resolvedCurrentDay.toString())
+            }
+            val savedGoal = localStore.getMeta(META_DAILY_GOAL).toIntOrNull()?.coerceIn(1, 10) ?: 2
+
+            val stateWithDay = baseState.copy(
+                currentSessionDay = resolvedCurrentDay,
+                browsingDay = resolvedCurrentDay,
+                dailyGoalTarget = savedGoal
+            )
+            val readyState = enrichWithAnalytics(stateWithDay)
+            _state.value = readyState
+
+            // Never block startup on Luma IPC or widgets — run safely in background.
+            scope.launch {
+                try {
+                    syncFullMirrorToLuma(reason = "app-startup", forceReset = false)
+                    drainInboundLumaEventsInternal()
+                    LumaSyncDispatcher.pullFromLumaAsync(appContext)
+                    LumaSyncDispatcher.flushAsync(appContext, forceImmediate = false)
+                } catch (_: Exception) {
+                }
+                notifyWidgets()
+            }
+        } catch (ex: Throwable) {
+            _state.update {
+                it.copy(
+                    loadState = CurriculumLoadState.Error(
+                        ex.message?.takeIf { msg -> msg.isNotBlank() }
+                            ?: "Could not load curriculum data from device storage."
+                    )
+                )
+            }
+        }
+    }
+
+    fun retryLoadCurriculum() {
+        scope.launch { initializeAndAwait() }
     }
 
     fun ensureQuestionsLoaded() {
         if (questionsLoadStarted || _state.value.questionsLoaded) return
         questionsLoadStarted = true
         scope.launch {
-            val loaded = CurriculumAssetLoader.loadQuestions(appContext)
-            _state.update { it.copy(questions = loaded, questionsLoaded = true) }
+            try {
+                val loaded = CurriculumAssetLoader.loadQuestions(appContext)
+                _state.update { cur ->
+                    enrichWithAnalytics(cur.copy(questions = loaded, questionsLoaded = true))
+                }
+            } catch (_: Exception) {
+                questionsLoadStarted = false
+            }
+        }
+    }
+
+    suspend fun ensureQuestionsLoadedAndAwait() {
+        if (_state.value.questionsLoaded) return
+        questionsLoadStarted = true
+        val loaded = CurriculumAssetLoader.loadQuestions(appContext)
+        _state.update { cur ->
+            enrichWithAnalytics(cur.copy(questions = loaded, questionsLoaded = true))
         }
     }
 
@@ -125,17 +196,28 @@ class BytewiseRepository(private val appContext: Context) {
         if (topicProjectsLoadStarted || _state.value.topicProjectsLoaded) return
         topicProjectsLoadStarted = true
         scope.launch {
-            val loaded = CurriculumAssetLoader.loadTopicProjects(appContext)
-            _state.update { it.copy(topicProjects = loaded, topicProjectsLoaded = true) }
+            try {
+                val loaded = CurriculumAssetLoader.loadTopicProjects(appContext)
+                _state.update { it.copy(topicProjects = loaded, topicProjectsLoaded = true) }
+            } catch (_: Exception) {
+                topicProjectsLoadStarted = false
+            }
         }
     }
 
     fun onAppResumed() {
+        if (_state.value.loadState is CurriculumLoadState.Error) {
+            retryLoadCurriculum()
+            return
+        }
         scope.launch {
-            LumaSyncDispatcher.pullFromLumaBlocking(appContext)
-            drainInboundLumaEventsInternal()
-            LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
-            refreshLumaStatus()
+            try {
+                LumaSyncDispatcher.pullFromLumaBlocking(appContext)
+                drainInboundLumaEventsInternal()
+                LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
+                refreshLumaStatus()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -157,17 +239,61 @@ class BytewiseRepository(private val appContext: Context) {
         }
     }
 
-    fun setActiveDay(day: Int) {
+    /**
+     * Ephemeral scroll/browse position in the session deck.
+     * NEVER persists to SQLite, NEVER marks a session started/completed, NEVER overwrites currentSessionDay.
+     */
+    fun setBrowsingDay(day: Int) {
         val total = _state.value.curriculum.sessions.size.coerceAtLeast(1)
         val clamped = day.coerceIn(1, total)
-        _state.update { it.copy(activeDay = clamped) }
-        scope.launch { localStore.putMeta("active_day", clamped.toString()) }
+        if (_state.value.browsingDay == clamped) return
+        _state.update { it.copy(browsingDay = clamped) }
     }
+
+    /**
+     * Explicit user action to set the genuine current session (persisted across restarts).
+     */
+    fun setCurrentSessionDay(day: Int, showSnackbar: Boolean = false) {
+        val st = _state.value
+        val total = st.curriculum.sessions.size.coerceAtLeast(1)
+        val clamped = day.coerceIn(1, total)
+        val sess = st.curriculum.session(clamped)
+        _state.update { cur ->
+            enrichWithAnalytics(
+                cur.copy(
+                    currentSessionDay = clamped,
+                    browsingDay = clamped,
+                    snackbarMessage = if (showSnackbar && sess != null) {
+                        "Current session set to ${sess.title}"
+                    } else {
+                        cur.snackbarMessage
+                    }
+                )
+            )
+        }
+        scope.launch {
+            localStore.putMeta(META_CURRENT_SESSION_DAY, clamped.toString())
+            notifyWidgets()
+        }
+    }
+
+    /**
+     * Returns the visible deck back to the persisted genuine current session.
+     */
+    fun returnToCurrentSession() {
+        val current = _state.value.currentSessionDay
+        _state.update { it.copy(browsingDay = current) }
+    }
+
+    /**
+     * Backwards-compatible alias for browsing/previewing a session without mutating persisted currentSessionDay.
+     */
+    fun setActiveDay(day: Int) = setBrowsingDay(day)
 
     fun jumpToNextIncomplete() {
         val cur = _state.value
         val next = cur.nextIncompleteDay(1)
-        setActiveDay(next)
+        setCurrentSessionDay(next, showSnackbar = false)
     }
 
     fun clearSnackbar() {
@@ -205,16 +331,19 @@ class BytewiseRepository(private val appContext: Context) {
             }
 
             // Mirror to Luma SQLite & enqueue outbound event unless silentLuma (origin == "luma")
-            val epoch = localStore.getOrCreateSourceEpoch()
-            val syncPayload = buildCompletionSyncJson(rec, sess)
-            syncDb.recordCompletion(epoch, syncPayload, silent = silentLuma)
-            if (!silentLuma) {
-                LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
+            try {
+                val epoch = localStore.getOrCreateSourceEpoch()
+                val syncPayload = buildCompletionSyncJson(rec, sess)
+                syncDb.recordCompletion(epoch, syncPayload, silent = silentLuma)
+                if (!silentLuma) {
+                    LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
+                }
+            } catch (_: Exception) {
             }
 
             reloadStateAndAnalytics(
-                snackbar = if (origin == "luma") null else "Day $day marked complete",
-                advanceIfActiveDay = if (origin == "luma") null else day
+                snackbar = if (origin == "luma") null else "Session marked complete",
+                advanceFromCompletedDay = if (origin == "luma") null else day
             )
         }
     }
@@ -234,16 +363,19 @@ class BytewiseRepository(private val appContext: Context) {
             )
             localStore.saveSessionState(updatedState)
 
-            val epoch = localStore.getOrCreateSourceEpoch()
-            val arr = JSONArray()
-            reopened.forEach { arr.put(buildCompletionSyncJson(it, sess)) }
-            syncDb.recordReopen(epoch, nowIso, arr, silent = silentLuma)
-            if (!silentLuma) {
-                LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
+            try {
+                val epoch = localStore.getOrCreateSourceEpoch()
+                val arr = JSONArray()
+                reopened.forEach { arr.put(buildCompletionSyncJson(it, sess)) }
+                syncDb.recordReopen(epoch, nowIso, arr, silent = silentLuma)
+                if (!silentLuma) {
+                    LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
+                }
+            } catch (_: Exception) {
             }
 
             reloadStateAndAnalytics(
-                snackbar = if (origin == "luma") null else "Day $day reopened"
+                snackbar = if (origin == "luma") null else "Session reopened"
             )
         }
     }
@@ -269,12 +401,15 @@ class BytewiseRepository(private val appContext: Context) {
                 )
             )
             val label = when (status) {
-                SessionStatus.ON_HOLD -> "Day $day put on hold"
-                SessionStatus.SKIPPED -> "Day $day skipped"
-                SessionStatus.IN_PROGRESS -> "Day $day marked in progress"
-                else -> "Day $day resumed"
+                SessionStatus.ON_HOLD -> "Session placed on hold"
+                SessionStatus.SKIPPED -> "Session skipped"
+                SessionStatus.IN_PROGRESS -> "Session marked in progress"
+                else -> "Session resumed"
             }
-            reloadStateAndAnalytics(snackbar = label)
+            reloadStateAndAnalytics(
+                snackbar = label,
+                syncBrowsingIfHeld = status == SessionStatus.ON_HOLD || status == SessionStatus.SKIPPED
+            )
         }
     }
 
@@ -283,7 +418,7 @@ class BytewiseRepository(private val appContext: Context) {
             val prev = _state.value.sessionStates[day] ?: SessionStateRecord(day = day)
             val nextPinned = !prev.pinned
             localStore.saveSessionState(prev.copy(pinned = nextPinned, updatedAt = DateUtils.nowIsoUtc()))
-            reloadStateAndAnalytics(snackbar = if (nextPinned) "Pinned Day $day" else "Unpinned Day $day")
+            reloadStateAndAnalytics(snackbar = if (nextPinned) "Session pinned" else "Session unpinned")
         }
     }
 
@@ -291,7 +426,7 @@ class BytewiseRepository(private val appContext: Context) {
         val clamped = target.coerceIn(1, 10)
         _state.update { it.copy(dailyGoalTarget = clamped) }
         scope.launch {
-            localStore.putMeta("daily_goal_target", clamped.toString())
+            localStore.putMeta(META_DAILY_GOAL, clamped.toString())
             postSnackbar("Daily goal set to $clamped session${if (clamped == 1) "" else "s"}/day")
         }
     }
@@ -315,7 +450,6 @@ class BytewiseRepository(private val appContext: Context) {
                 }
             }
             if (movedTotal > 0) {
-                // Clear missed flags on Luma meta for moved items
                 st.lumaMeta.values.filter { it.isMissed }.forEach { meta ->
                     localStore.saveLumaSessionMeta(meta.copy(isMissed = false, updatedAt = DateUtils.nowIsoUtc()))
                 }
@@ -328,40 +462,197 @@ class BytewiseRepository(private val appContext: Context) {
         }
     }
 
+    /**
+     * Updates module status while preserving completed sessions and custom colour.
+     * Placing the current active module On Hold or Skipped immediately syncs Home/currentSessionDay
+     * to the next eligible module without losing any completed work.
+     */
     fun setModuleStatus(moduleId: String, status: ModuleTopicStatus, holdReason: String = "", notes: String? = null) {
         scope.launch {
-            val prev = _state.value.moduleStates[moduleId] ?: ModuleStateRecord(moduleId = moduleId)
-            val modName = _state.value.curriculum.module(moduleId)?.name ?: moduleId
+            val st = _state.value
+            val prev = st.moduleStates[moduleId] ?: ModuleStateRecord(moduleId = moduleId)
+            val modName = st.curriculum.module(moduleId)?.name ?: moduleId
+            val wasHeld = prev.status == ModuleTopicStatus.ON_HOLD || prev.status == ModuleTopicStatus.SKIPPED
+            val nowHeld = status == ModuleTopicStatus.ON_HOLD || status == ModuleTopicStatus.SKIPPED
+
             localStore.saveModuleState(
                 prev.copy(
                     status = status,
                     holdReason = if (status == ModuleTopicStatus.ON_HOLD) holdReason.trim() else "",
                     notes = notes ?: prev.notes,
+                    customColor = prev.customColor,
                     updatedAt = DateUtils.nowIsoUtc()
                 )
             )
             val label = when (status) {
-                ModuleTopicStatus.ON_HOLD -> "$modName placed on hold"
-                ModuleTopicStatus.SKIPPED -> "$modName skipped"
+                ModuleTopicStatus.ON_HOLD -> "$modName placed on hold — moved to next active module"
+                ModuleTopicStatus.SKIPPED -> "$modName skipped — moved to next active module"
                 ModuleTopicStatus.NEEDS_REVISION -> "$modName flagged for revision"
+                ModuleTopicStatus.IN_PROGRESS -> if (wasHeld) "$modName resumed with saved progress" else "$modName active"
                 else -> "$modName status updated"
             }
-            reloadStateAndAnalytics(snackbar = label)
+            reloadStateAndAnalytics(
+                snackbar = label,
+                syncBrowsingIfHeld = nowHeld,
+                heldModuleId = if (nowHeld) moduleId else null
+            )
+        }
+    }
+
+    /**
+     * Persists a per-module custom colour swatch ID (empty string resets to Auto Domain Colour).
+     */
+    fun setModuleColor(moduleId: String, colorId: String) {
+        scope.launch {
+            val st = _state.value
+            val prev = st.moduleStates[moduleId] ?: ModuleStateRecord(moduleId = moduleId)
+            val modName = st.curriculum.module(moduleId)?.name ?: moduleId
+            localStore.saveModuleState(
+                prev.copy(
+                    customColor = colorId.trim(),
+                    updatedAt = DateUtils.nowIsoUtc()
+                )
+            )
+            val msg = if (colorId.isBlank()) {
+                "$modName reset to default colour"
+            } else {
+                "$modName colour updated"
+            }
+            reloadStateAndAnalytics(snackbar = msg)
         }
     }
 
     fun setTopicStatus(topicId: String, status: ModuleTopicStatus, holdReason: String = "", notes: String? = null) {
         scope.launch {
             val prev = _state.value.topicStates[topicId] ?: TopicStateRecord(topicId = topicId)
+            val nowIso = DateUtils.nowIsoUtc()
+            val dismissRevision = when (status) {
+                ModuleTopicStatus.NEEDS_REVISION -> false
+                ModuleTopicStatus.COMPLETED -> true
+                else -> prev.revisionDismissed
+            }
             localStore.saveTopicState(
                 prev.copy(
                     status = status,
                     holdReason = if (status == ModuleTopicStatus.ON_HOLD) holdReason.trim() else "",
                     notes = notes ?: prev.notes,
+                    revisionDismissed = dismissRevision,
+                    lastReviewedAt = if (status == ModuleTopicStatus.COMPLETED) DateUtils.todayIso() else prev.lastReviewedAt,
+                    updatedAt = nowIso
+                )
+            )
+            val label = when (status) {
+                ModuleTopicStatus.COMPLETED -> "Topic marked understood"
+                ModuleTopicStatus.NEEDS_REVISION -> "Topic added to Revision List"
+                ModuleTopicStatus.ON_HOLD -> "Topic placed on hold"
+                ModuleTopicStatus.SKIPPED -> "Topic skipped"
+                else -> "Topic status updated"
+            }
+            reloadStateAndAnalytics(
+                snackbar = label,
+                syncBrowsingIfHeld = status == ModuleTopicStatus.ON_HOLD || status == ModuleTopicStatus.SKIPPED
+            )
+        }
+    }
+
+    /**
+     * Toggles a single practical "Can I do this?" self-check skill on a topic.
+     * Persisted independently across restarts; NEVER auto-marks the topic Completed.
+     */
+    fun toggleTopicSelfCheckSkill(topicId: String, skillId: String) {
+        scope.launch {
+            val prev = _state.value.topicStates[topicId] ?: TopicStateRecord(topicId = topicId)
+            val wasChecked = skillId in prev.checkedSkillIds
+            val nextChecked = if (wasChecked) prev.checkedSkillIds - skillId else prev.checkedSkillIds + skillId
+            // Never auto-complete the topic; move NOT_STARTED -> IN_PROGRESS so progress is visible.
+            val nextStatus = if (prev.status == ModuleTopicStatus.NOT_STARTED) {
+                ModuleTopicStatus.IN_PROGRESS
+            } else {
+                prev.status
+            }
+            val nextDismissed = if (wasChecked) false else prev.revisionDismissed
+            localStore.saveTopicState(
+                prev.copy(
+                    status = nextStatus,
+                    checkedSkillIds = nextChecked,
+                    selfCheckTouched = true,
+                    revisionDismissed = nextDismissed,
                     updatedAt = DateUtils.nowIsoUtc()
                 )
             )
-            reloadStateAndAnalytics(snackbar = "Topic status updated")
+            reloadStateAndAnalytics()
+        }
+    }
+
+    /**
+     * Explicit user action to mark a topic Understood / Completed or move it back to In Progress.
+     */
+    fun markTopicCompleted(topicId: String, completed: Boolean) {
+        setTopicStatus(
+            topicId = topicId,
+            status = if (completed) ModuleTopicStatus.COMPLETED else ModuleTopicStatus.IN_PROGRESS
+        )
+    }
+
+    /**
+     * Revision List action: marks topic reviewed today and clears it from the active Revision List.
+     */
+    fun markTopicReviewed(topicId: String) {
+        scope.launch {
+            val prev = _state.value.topicStates[topicId] ?: TopicStateRecord(topicId = topicId)
+            val nextStatus = if (prev.status == ModuleTopicStatus.NEEDS_REVISION) {
+                ModuleTopicStatus.IN_PROGRESS
+            } else {
+                prev.status
+            }
+            localStore.saveTopicState(
+                prev.copy(
+                    status = nextStatus,
+                    revisionDismissed = true,
+                    lastReviewedAt = DateUtils.todayIso(),
+                    updatedAt = DateUtils.nowIsoUtc()
+                )
+            )
+            reloadStateAndAnalytics(snackbar = "Topic marked reviewed")
+        }
+    }
+
+    /**
+     * Revision List action: keeps topic actively tracked in the Revision List for later review.
+     */
+    fun keepTopicForLater(topicId: String) {
+        scope.launch {
+            val prev = _state.value.topicStates[topicId] ?: TopicStateRecord(topicId = topicId)
+            localStore.saveTopicState(
+                prev.copy(
+                    status = ModuleTopicStatus.NEEDS_REVISION,
+                    revisionDismissed = false,
+                    updatedAt = DateUtils.nowIsoUtc()
+                )
+            )
+            reloadStateAndAnalytics(snackbar = "Kept in Revision List for later")
+        }
+    }
+
+    /**
+     * Revision List action: removes topic from the Revision List without altering completed sessions.
+     */
+    fun dismissTopicFromRevision(topicId: String) {
+        scope.launch {
+            val prev = _state.value.topicStates[topicId] ?: TopicStateRecord(topicId = topicId)
+            val nextStatus = if (prev.status == ModuleTopicStatus.NEEDS_REVISION) {
+                ModuleTopicStatus.IN_PROGRESS
+            } else {
+                prev.status
+            }
+            localStore.saveTopicState(
+                prev.copy(
+                    status = nextStatus,
+                    revisionDismissed = true,
+                    updatedAt = DateUtils.nowIsoUtc()
+                )
+            )
+            reloadStateAndAnalytics(snackbar = "Removed from Revision List")
         }
     }
 
@@ -395,33 +686,36 @@ class BytewiseRepository(private val appContext: Context) {
             localStore.saveSessionState(updated)
 
             if (!silentLuma) {
-                val epoch = localStore.getOrCreateSourceEpoch()
-                val hasReview = summary.isNotBlank() || whatClicked.isNotBlank() || confusion.isNotBlank() ||
-                    nextAction.isNotBlank() || difficulty > 0 || confidence > 0
-                val eventType = if (hasReview) {
-                    LumaSyncContract.EVENT_SESSION_REVIEW_UPDATED
-                } else {
-                    LumaSyncContract.EVENT_SESSION_NOTE_UPDATED
+                try {
+                    val epoch = localStore.getOrCreateSourceEpoch()
+                    val hasReview = summary.isNotBlank() || whatClicked.isNotBlank() || confusion.isNotBlank() ||
+                        nextAction.isNotBlank() || difficulty > 0 || confidence > 0
+                    val eventType = if (hasReview) {
+                        LumaSyncContract.EVENT_SESSION_REVIEW_UPDATED
+                    } else {
+                        LumaSyncContract.EVENT_SESSION_NOTE_UPDATED
+                    }
+                    val payload = JSONObject().apply {
+                        put("day", day)
+                        put("sessionId", sess.id)
+                        put("moduleId", sess.moduleId)
+                        put("moduleName", sess.moduleName)
+                        put("topicId", sess.topicId)
+                        put("topicName", sess.topicName)
+                        put("title", sess.title)
+                        put("notes", notes)
+                        put("summary", summary)
+                        put("whatClicked", whatClicked)
+                        put("confusion", confusion)
+                        put("nextAction", nextAction)
+                        put("difficulty", difficulty)
+                        put("confidence", confidence)
+                        put("updatedAt", nowIso)
+                    }
+                    syncDb.recordSessionReviewOrNote(epoch, eventType, day, payload)
+                    LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
+                } catch (_: Exception) {
                 }
-                val payload = JSONObject().apply {
-                    put("day", day)
-                    put("sessionId", sess.id)
-                    put("moduleId", sess.moduleId)
-                    put("moduleName", sess.moduleName)
-                    put("topicId", sess.topicId)
-                    put("topicName", sess.topicName)
-                    put("title", sess.title)
-                    put("notes", notes)
-                    put("summary", summary)
-                    put("whatClicked", whatClicked)
-                    put("confusion", confusion)
-                    put("nextAction", nextAction)
-                    put("difficulty", difficulty)
-                    put("confidence", confidence)
-                    put("updatedAt", nowIso)
-                }
-                syncDb.recordSessionReviewOrNote(epoch, eventType, day, payload)
-                LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
             }
 
             reloadStateAndAnalytics(
@@ -476,7 +770,6 @@ class BytewiseRepository(private val appContext: Context) {
             val updated = PlannerLogic.assignDayToDate(existing, mod, day, targetDate, focus)
             localStore.saveModulePlan(updated)
 
-            // Clear missed flag on reschedule
             val prevMeta = st.lumaMeta[day]
             if (prevMeta != null) {
                 localStore.saveLumaSessionMeta(
@@ -493,7 +786,7 @@ class BytewiseRepository(private val appContext: Context) {
                 LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
             }
             reloadStateAndAnalytics(
-                snackbar = if (silentLuma) null else "Day $day planned for ${DateUtils.formatHumanDate(targetDate)}"
+                snackbar = if (silentLuma) null else "Planned for ${DateUtils.formatHumanDate(targetDate)}"
             )
         }
     }
@@ -513,7 +806,7 @@ class BytewiseRepository(private val appContext: Context) {
             if (changed) {
                 syncPlansMirrorToLuma(reason = "session-unplanned", silent = false)
                 LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
-                reloadStateAndAnalytics(snackbar = "Removed Day $day from schedule")
+                reloadStateAndAnalytics(snackbar = "Removed session from schedule")
             }
         }
     }
@@ -664,7 +957,7 @@ class BytewiseRepository(private val appContext: Context) {
     }
 
     // --- Backup & Restore ---
-    suspend fun exportBackupToCacheFile(): File = withContext(Dispatchers.IO) {
+    suspend fun exportBackupToCacheFile(): File = withContext(ioDispatcher) {
         val json = localStore.exportBackupJson()
         val outDir = File(appContext.cacheDir, "backups").apply { mkdirs() }
         val file = File(outDir, "bytewise-backup-${DateUtils.todayIso()}.json")
@@ -679,7 +972,6 @@ class BytewiseRepository(private val appContext: Context) {
                     it.readText()
                 } ?: throw IllegalStateException("Cannot read backup file")
                 val count = localStore.restoreBackupJson(raw)
-                // Rotate Luma epoch & emit SNAPSHOT_RESET so Luma cleanly resyncs
                 localStore.rotateSourceEpoch()
                 syncFullMirrorToLuma(reason = "backup-restore", forceReset = true)
                 LumaSyncDispatcher.flushAsync(appContext, forceImmediate = true)
@@ -741,7 +1033,7 @@ class BytewiseRepository(private val appContext: Context) {
                             focusTimer = nowTimer.copy(
                                 remainingSeconds = 0,
                                 isRunning = false,
-                                completedBanner = "Logged ${loggedMin}m focus on Day $targetDay"
+                                completedBanner = "Logged ${loggedMin}m focus"
                             )
                         )
                     }
@@ -785,7 +1077,7 @@ class BytewiseRepository(private val appContext: Context) {
     fun pickQuickDrillQuestion(): QuestionItem? {
         val st = _state.value
         if (st.questions.isEmpty()) return null
-        val activeSession = st.curriculum.session(st.activeDay)
+        val activeSession = st.curriculum.session(st.currentSessionDay)
         val unattempted = st.questions.filter { q ->
             val ps = st.practiceStates[q.id]?.status ?: PracticeStatus.NOT_STARTED
             ps == PracticeStatus.NOT_STARTED || ps == PracticeStatus.NEEDS_REVISION
@@ -898,7 +1190,6 @@ class BytewiseRepository(private val appContext: Context) {
                             val prev = localStore.loadSessionStates()[day] ?: SessionStateRecord(day = day)
                             localStore.saveSessionState(prev.copy(status = SessionStatus.COMPLETED, holdReason = "", updatedAt = nowIso))
                             val epoch = localStore.getOrCreateSourceEpoch()
-                            // Silent mirror update prevents echo-loop back to Luma!
                             syncDb.recordCompletion(epoch, buildCompletionSyncJson(rec, sess), silent = true)
                         }
                         val prevMeta = localStore.loadLumaSessionMeta()[day] ?: LumaSessionMeta(day = day)
@@ -990,7 +1281,9 @@ class BytewiseRepository(private val appContext: Context) {
 
     private fun reloadStateAndAnalytics(
         snackbar: String? = null,
-        advanceIfActiveDay: Int? = null
+        advanceFromCompletedDay: Int? = null,
+        syncBrowsingIfHeld: Boolean = false,
+        heldModuleId: String? = null
     ) {
         val completions = localStore.loadCompletions()
         val sessionStates = localStore.loadSessionStates()
@@ -1002,10 +1295,14 @@ class BytewiseRepository(private val appContext: Context) {
         val modulePlans = localStore.loadModulePlans()
         val lumaMeta = localStore.loadLumaSessionMeta()
         val resourceStates = localStore.loadResourceStates()
-        val syncStatus = syncDb.getStatus(appContext)
+        val syncStatus = try {
+            syncDb.getStatus(appContext)
+        } catch (_: Exception) {
+            _state.value.lumaStatus
+        }
 
         _state.update { cur ->
-            val updated = cur.copy(
+            val updatedBase = cur.copy(
                 completions = completions,
                 sessionStates = sessionStates,
                 moduleStates = moduleStates,
@@ -1017,19 +1314,61 @@ class BytewiseRepository(private val appContext: Context) {
                 lumaMeta = lumaMeta,
                 resourceStates = resourceStates,
                 lumaStatus = syncStatus,
-                revisionDue = computeRevisionDue(cur.curriculum, completions, sessionStates, topicStates),
-                velocity = computeVelocity(cur.curriculum, completions, sessionStates),
                 snackbarMessage = snackbar ?: cur.snackbarMessage
             )
-            if (advanceIfActiveDay != null && cur.activeDay == advanceIfActiveDay) {
-                val next = updated.nextIncompleteDay(advanceIfActiveDay + 1)
-                localStore.putMeta("active_day", next.toString())
-                updated.copy(activeDay = next)
-            } else {
-                updated
+
+            // Re-sync genuine currentSessionDay when completed or when its module/topic/session was placed On Hold / Skipped.
+            val prevCurrent = cur.currentSessionDay
+            val nextCurrent = when {
+                advanceFromCompletedDay != null && prevCurrent == advanceFromCompletedDay -> {
+                    updatedBase.nextIncompleteDay(advanceFromCompletedDay + 1)
+                }
+                !updatedBase.isDayEligibleCurrent(prevCurrent) -> {
+                    updatedBase.nextIncompleteDay(1)
+                }
+                else -> prevCurrent
             }
+
+            if (nextCurrent != prevCurrent) {
+                localStore.putMeta(META_CURRENT_SESSION_DAY, nextCurrent.toString())
+            }
+
+            val browsingSession = updatedBase.curriculum.session(cur.browsingDay)
+            val browsingBelongsToHeldModule = heldModuleId != null && browsingSession?.moduleId == heldModuleId
+            val nextBrowsing = when {
+                advanceFromCompletedDay != null && cur.browsingDay == advanceFromCompletedDay -> nextCurrent
+                syncBrowsingIfHeld && (cur.browsingDay == prevCurrent || browsingBelongsToHeldModule || updatedBase.isDayHeldOrSkipped(cur.browsingDay)) -> nextCurrent
+                else -> cur.browsingDay
+            }
+
+            enrichWithAnalytics(
+                updatedBase.copy(
+                    currentSessionDay = nextCurrent,
+                    browsingDay = nextBrowsing
+                )
+            )
         }
         notifyWidgets()
+    }
+
+    private fun enrichWithAnalytics(state: BytewiseUiState): BytewiseUiState {
+        val revisionDue = computeRevisionDue(
+            curriculum = state.curriculum,
+            completions = state.completions,
+            sessionStates = state.sessionStates,
+            topicStates = state.topicStates
+        )
+        val topicRevisions = computeTopicRevisionList(state)
+        val velocity = computeVelocity(state.curriculum, state.completions, state.sessionStates)
+        val overview = computeProgressOverview(state, revisionDue, topicRevisions)
+        val insights = computeInsights(state, overview, topicRevisions, revisionDue)
+        return state.copy(
+            revisionDue = revisionDue,
+            topicRevisionList = topicRevisions,
+            progressOverview = overview,
+            insights = insights,
+            velocity = velocity
+        )
     }
 
     private fun notifyWidgets() {
@@ -1037,6 +1376,198 @@ class BytewiseRepository(private val appContext: Context) {
             onWidgetsNeedRefresh?.invoke(appContext)
         } catch (_: Exception) {
         }
+    }
+
+    // --- Topic Revision List (Flagged Topics + Unchecked Practical Self-Check Skills) ---
+    private fun computeTopicRevisionList(state: BytewiseUiState): List<TopicRevisionItem> {
+        val curriculum = state.curriculum
+        val activeCompleted = state.activeCompletedDays
+        val questionsByTopic = state.questions.groupBy { it.topicId }
+        val out = mutableListOf<TopicRevisionItem>()
+
+        for (topic in curriculum.topics) {
+            val rec = state.topicStates[topic.id]
+            val effStatus = state.effectiveTopicStatus(topic.id)
+            if (effStatus == ModuleTopicStatus.ON_HOLD || effStatus == ModuleTopicStatus.SKIPPED) continue
+
+            val topicQuestions = questionsByTopic[topic.id].orEmpty()
+            val skills = curriculum.selfCheckSkillsForTopic(topic.id, topicQuestions)
+            val checkedIds = rec?.checkedSkillIds.orEmpty()
+            val uncheckedSkills = skills.filter { it.id !in checkedIds }
+
+            val isExplicitlyFlagged = rec?.status == ModuleTopicStatus.NEEDS_REVISION
+            val anySessionDone = topic.sessionDays.any { it in activeCompleted }
+            val hasUncheckedTrigger = rec?.revisionDismissed != true &&
+                uncheckedSkills.isNotEmpty() &&
+                (rec?.selfCheckTouched == true || (anySessionDone && rec?.status != ModuleTopicStatus.COMPLETED))
+
+            if (!isExplicitlyFlagged && !hasUncheckedTrigger) continue
+
+            val reasons = mutableListOf<String>()
+            if (isExplicitlyFlagged) {
+                reasons.add("Flagged for revision")
+            }
+            if (uncheckedSkills.isNotEmpty() && (rec?.selfCheckTouched == true || anySessionDone || isExplicitlyFlagged)) {
+                reasons.add("${uncheckedSkills.size} of ${skills.size} self-check skills unchecked")
+            }
+            if (reasons.isEmpty()) {
+                reasons.add("Needs review")
+            }
+
+            val priority = (if (isExplicitlyFlagged) 40 else 0) +
+                (if (rec?.selfCheckTouched == true && uncheckedSkills.isNotEmpty()) 25 else 0) +
+                (uncheckedSkills.size * 4)
+
+            val modName = curriculum.module(topic.moduleId)?.name ?: topic.moduleId
+            out.add(
+                TopicRevisionItem(
+                    topic = topic,
+                    moduleName = modName,
+                    reasons = reasons,
+                    uncheckedSkills = uncheckedSkills,
+                    totalSkills = skills.size,
+                    isExplicitlyFlagged = isExplicitlyFlagged,
+                    isKeptForLater = isExplicitlyFlagged,
+                    priority = priority
+                )
+            )
+        }
+        return out.sortedWith(
+            compareByDescending<TopicRevisionItem> { it.priority }
+                .thenBy { it.topic.sessionDays.firstOrNull() ?: Int.MAX_VALUE }
+        )
+    }
+
+    // --- Progress Overview (Consistent Real Curriculum Counts) ---
+    private fun computeProgressOverview(
+        state: BytewiseUiState,
+        revisionDue: List<RevisionDueItem>,
+        topicRevisions: List<TopicRevisionItem>
+    ): ProgressOverviewStats {
+        var completedMods = 0
+        var inProgressMods = 0
+        var heldMods = 0
+        var skippedMods = 0
+        var notStartedMods = 0
+
+        state.curriculum.modules.forEach { mod ->
+            when (state.effectiveModuleStatus(mod.id)) {
+                ModuleTopicStatus.COMPLETED -> completedMods++
+                ModuleTopicStatus.ON_HOLD -> heldMods++
+                ModuleTopicStatus.SKIPPED -> skippedMods++
+                ModuleTopicStatus.IN_PROGRESS, ModuleTopicStatus.NEEDS_REVISION -> inProgressMods++
+                ModuleTopicStatus.NOT_STARTED -> notStartedMods++
+            }
+        }
+
+        var completedTopics = 0
+        var inProgressTopics = 0
+        state.curriculum.topics.forEach { topic ->
+            when (state.effectiveTopicStatus(topic.id)) {
+                ModuleTopicStatus.COMPLETED -> completedTopics++
+                ModuleTopicStatus.IN_PROGRESS, ModuleTopicStatus.NEEDS_REVISION -> inProgressTopics++
+                else -> Unit
+            }
+        }
+
+        val uncheckedSkillsCount = topicRevisions.sumOf { it.uncheckedSkills.size }
+
+        return ProgressOverviewStats(
+            completedModules = completedMods,
+            inProgressModules = inProgressMods,
+            heldModules = heldMods,
+            skippedModules = skippedMods,
+            notStartedModules = notStartedMods,
+            totalModules = state.curriculum.modules.size,
+            completedTopics = completedTopics,
+            inProgressTopics = inProgressTopics,
+            totalTopics = state.curriculum.topics.size,
+            completedSessions = state.activeCompletedDays.size,
+            totalSessions = state.curriculum.sessions.size,
+            revisionTopicsCount = topicRevisions.size,
+            revisionSessionsCount = revisionDue.size,
+            uncheckedSkillsCount = uncheckedSkillsCount
+        )
+    }
+
+    // --- Evidence-Based Actionable Improvement Insights (No Invented Scores) ---
+    private fun computeInsights(
+        state: BytewiseUiState,
+        overview: ProgressOverviewStats,
+        topicRevisions: List<TopicRevisionItem>,
+        revisionDue: List<RevisionDueItem>
+    ): List<ImprovementInsight> {
+        val out = mutableListOf<ImprovementInsight>()
+
+        val topWeakSkillsTopic = topicRevisions.firstOrNull { it.uncheckedSkills.isNotEmpty() }
+        if (topWeakSkillsTopic != null) {
+            val firstSkill = topWeakSkillsTopic.uncheckedSkills.first().statement
+            out.add(
+                ImprovementInsight(
+                    id = "weak_skills_${topWeakSkillsTopic.topic.id}",
+                    title = "Unchecked self-check skills in ${topWeakSkillsTopic.topic.name}",
+                    detail = "${topWeakSkillsTopic.uncheckedSkills.size} of ${topWeakSkillsTopic.totalSkills} skills still unchecked — start with: \"$firstSkill\"",
+                    actionLabel = "Open Topic",
+                    targetTopicId = topWeakSkillsTopic.topic.id,
+                    kind = "weak_skills"
+                )
+            )
+        }
+
+        val flaggedCount = topicRevisions.count { it.isExplicitlyFlagged }
+        if (flaggedCount > 0 || revisionDue.isNotEmpty()) {
+            val topFlagged = topicRevisions.firstOrNull { it.isExplicitlyFlagged }
+            val topDue = revisionDue.firstOrNull()
+            val detailParts = mutableListOf<String>()
+            if (flaggedCount > 0) detailParts.add("$flaggedCount flagged topic${if (flaggedCount == 1) "" else "s"}")
+            if (revisionDue.isNotEmpty()) detailParts.add("${revisionDue.size} spaced review session${if (revisionDue.size == 1) "" else "s"}")
+            out.add(
+                ImprovementInsight(
+                    id = "revision_workload",
+                    title = "Revision workload ready for review",
+                    detail = "${detailParts.joinToString(" and ")} waiting in your queue.",
+                    actionLabel = if (topFlagged != null) "Review Topic" else "Open Session",
+                    targetTopicId = topFlagged?.topic?.id,
+                    targetDay = if (topFlagged == null) topDue?.day else null,
+                    kind = "revision"
+                )
+            )
+        }
+
+        val heldModule = state.curriculum.modules.firstOrNull {
+            state.effectiveModuleStatus(it.id) == ModuleTopicStatus.ON_HOLD
+        }
+        if (heldModule != null) {
+            val (done, total, _) = state.moduleProgress(heldModule.id)
+            out.add(
+                ImprovementInsight(
+                    id = "held_module_${heldModule.id}",
+                    title = "${heldModule.name} is on hold",
+                    detail = "$done of $total sessions preserved. Resume whenever you're ready without losing progress.",
+                    actionLabel = "View Module",
+                    targetModuleId = heldModule.id,
+                    kind = "held_module"
+                )
+            )
+        }
+
+        val activeMod = state.currentActiveModule()
+        val currentSess = state.curriculum.session(state.currentSessionDay)
+        if (activeMod != null && currentSess != null) {
+            val (done, total, _) = state.moduleProgress(activeMod.id)
+            out.add(
+                ImprovementInsight(
+                    id = "next_step_${currentSess.day}",
+                    title = "Next step: ${activeMod.name}",
+                    detail = "Current session: ${currentSess.title} ($done/$total module sessions done).",
+                    actionLabel = "Continue",
+                    targetDay = currentSess.day,
+                    kind = "next_step"
+                )
+            )
+        }
+
+        return out.take(4)
     }
 
     // --- Spaced-Repetition Revision Radar (+3, +7, +21, +45 days + low confidence / confusion / topic flags) ---
@@ -1099,13 +1630,11 @@ class BytewiseRepository(private val appContext: Context) {
         val active = completions.filter { it.isActive }
         val byDate = active.groupBy { it.localDate }
 
-        // Last 7 days counts (oldest -> today)
         val last7 = (6 downTo 0).map { back ->
             val d = DateUtils.addDays(today, -back)
             d to (byDate[d]?.size ?: 0)
         }
 
-        // Current streak
         var streak = 0
         var cursor = today
         if (!byDate.containsKey(cursor)) {
@@ -1116,7 +1645,6 @@ class BytewiseRepository(private val appContext: Context) {
             cursor = DateUtils.addDays(cursor, -1)
         }
 
-        // Best streak
         val sortedDates = byDate.keys.filter { DateUtils.isIsoDate(it) }.sorted()
         var bestStreak = 0
         var run = 0
@@ -1127,7 +1655,6 @@ class BytewiseRepository(private val appContext: Context) {
             prevDate = d
         }
 
-        // 28-day rolling pace
         val cutoff28 = DateUtils.addDays(today, -27)
         val last28Count = active.count { it.localDate >= cutoff28 }
         val sessionsPerWeek = (last28Count / 4.0f)

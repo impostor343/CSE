@@ -22,12 +22,17 @@ class BytewiseViewModel(application: Application) : AndroidViewModel(application
     val uiState: StateFlow<BytewiseUiState> = repo.state
 
     fun onAppResumed() = repo.onAppResumed()
+    fun retryLoadCurriculum() = repo.retryLoadCurriculum()
     fun ensureQuestionsLoaded() = repo.ensureQuestionsLoaded()
     fun ensureTopicProjectsLoaded() = repo.ensureTopicProjectsLoaded()
     fun triggerManualLumaSync() = repo.triggerManualLumaSync()
     fun clearSnackbar() = repo.clearSnackbar()
 
-    fun setActiveDay(day: Int) = repo.setActiveDay(day)
+    fun setBrowsingDay(day: Int) = repo.setBrowsingDay(day)
+    fun setCurrentSessionDay(day: Int, showSnackbar: Boolean = true) =
+        repo.setCurrentSessionDay(day, showSnackbar)
+    fun returnToCurrentSession() = repo.returnToCurrentSession()
+    fun setActiveDay(day: Int) = repo.setBrowsingDay(day)
     fun jumpToNextIncomplete() = repo.jumpToNextIncomplete()
 
     fun markSessionDone(day: Int) = repo.markSessionDone(day)
@@ -40,9 +45,18 @@ class BytewiseViewModel(application: Application) : AndroidViewModel(application
 
     fun setModuleStatus(moduleId: String, status: ModuleTopicStatus, holdReason: String = "", notes: String? = null) =
         repo.setModuleStatus(moduleId, status, holdReason, notes)
+    fun setModuleColor(moduleId: String, colorId: String) =
+        repo.setModuleColor(moduleId, colorId)
 
     fun setTopicStatus(topicId: String, status: ModuleTopicStatus, holdReason: String = "", notes: String? = null) =
         repo.setTopicStatus(topicId, status, holdReason, notes)
+    fun toggleTopicSelfCheckSkill(topicId: String, skillId: String) =
+        repo.toggleTopicSelfCheckSkill(topicId, skillId)
+    fun markTopicCompleted(topicId: String, completed: Boolean) =
+        repo.markTopicCompleted(topicId, completed)
+    fun markTopicReviewed(topicId: String) = repo.markTopicReviewed(topicId)
+    fun keepTopicForLater(topicId: String) = repo.keepTopicForLater(topicId)
+    fun dismissTopicFromRevision(topicId: String) = repo.dismissTopicFromRevision(topicId)
 
     fun saveSessionNoteAndReview(
         day: Int,

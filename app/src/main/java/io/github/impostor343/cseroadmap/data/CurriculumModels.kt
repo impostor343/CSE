@@ -32,7 +32,13 @@ data class TopicItem(
     val startDay: Int,
     val endDay: Int,
     val sessionDays: List<Int>,
-    val goal: String = ""
+    val goal: String = "",
+    val projectIds: List<String> = emptyList()
+)
+
+data class TopicSelfCheckSkill(
+    val id: String,
+    val statement: String
 )
 
 data class SessionItem(
@@ -44,14 +50,17 @@ data class SessionItem(
     val topicId: String,
     val topicName: String,
     val title: String,
+    val outcome: String = "",
     val task: String = "",
     val build: String = "",
+    val mastery: String = "",
     val exitCheck: String = "",
     val deliverables: String = "",
     val estimatedTime: String = "",
     val prerequisites: String = "",
     val resourceHint: String = "",
     val milestone: String = "",
+    val questionIds: List<String> = emptyList(),
     val tags: List<String> = emptyList()
 )
 
@@ -102,6 +111,7 @@ data class CurriculumData(
     val projectsById: Map<String, ProjectItem> by lazy { projects.associateBy { it.id } }
     val sessionsByModule: Map<String, List<SessionItem>> by lazy { sessions.groupBy { it.moduleId } }
     val topicsByModule: Map<String, List<TopicItem>> by lazy { topics.groupBy { it.moduleId } }
+    val sessionsByTopic: Map<String, List<SessionItem>> by lazy { sessions.groupBy { it.topicId } }
 
     fun session(day: Int): SessionItem? = sessionsByDay[day]
     fun module(id: String): ModuleItem? = modulesById[id]
@@ -110,6 +120,114 @@ data class CurriculumData(
     fun moduleIconKey(id: String): String = moduleIcons[id] ?: "book"
     fun topicIconKey(id: String, fallbackModuleId: String = ""): String =
         topicIcons[id] ?: moduleIcons[fallbackModuleId] ?: "book"
+
+    /**
+     * Returns questions strictly corresponding to the selected topic.
+     * Matches exact topicId first, plus any questions explicitly linked via the topic's session questionIds.
+     * Never falls back to random or unrelated topics.
+     */
+    fun questionsForTopic(topicId: String, allQuestions: List<QuestionItem>): List<QuestionItem> {
+        if (allQuestions.isEmpty()) return emptyList()
+        val topic = topicsById[topicId] ?: return emptyList()
+        val topicSessions = sessionsByTopic[topicId].orEmpty()
+        val explicitQuestionIds = topicSessions.flatMap { it.questionIds }.toSet()
+        val topicDaysSet = topic.sessionDays.toSet()
+
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<QuestionItem>()
+
+        // 1. Exact topicId match
+        allQuestions.forEach { q ->
+            if (q.topicId == topicId && seen.add(q.id)) {
+                result.add(q)
+            }
+        }
+        // 2. Explicitly referenced by a session inside this topic
+        if (explicitQuestionIds.isNotEmpty()) {
+            allQuestions.forEach { q ->
+                if (q.id in explicitQuestionIds && seen.add(q.id)) {
+                    result.add(q)
+                }
+            }
+        }
+        // 3. Curated module-level questions tagged specifically to this topic's session days
+        if (topicDaysSet.isNotEmpty()) {
+            allQuestions.forEach { q ->
+                if (q.moduleId == topic.moduleId &&
+                    q.topicId == topic.moduleId &&
+                    q.sessionDays.any { it in topicDaysSet } &&
+                    seen.add(q.id)
+                ) {
+                    result.add(q)
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Generates deterministic, practical "Can I do this?" self-check statements derived directly
+     * from the topic's real curriculum sessions, outcome, mastery criteria, and topic questions.
+     */
+    fun selfCheckSkillsForTopic(
+        topicId: String,
+        topicQuestions: List<QuestionItem> = emptyList()
+    ): List<TopicSelfCheckSkill> {
+        val topic = topicsById[topicId] ?: return emptyList()
+        val topicSessions = sessionsByTopic[topicId].orEmpty().sortedBy { it.day }
+        val cleanName = topic.name.trim().trimEnd('.', ':', ';')
+        val statements = linkedSetOf<String>()
+
+        // 1. Core concept mental model from the topic itself
+        statements.add("Can I explain $cleanName clearly from first principles without looking at notes?")
+
+        // 2. Concrete session focus skills (extract distinct session angles after "—" when present)
+        val angles = topicSessions.mapNotNull { s ->
+            val parts = s.title.split("—", " - ", ": ")
+            if (parts.size >= 2) parts.last().trim().trimEnd('.') else null
+        }.filter { it.length in 6..72 }.distinct()
+
+        angles.take(2).forEach { angle ->
+            val lower = angle.replaceFirstChar { it.lowercase() }
+            statements.add("Can I apply $cleanName in practice ($lower)?")
+        }
+
+        // 3. Real curriculum outcome or mastery criteria
+        val rawOutcome = topic.goal.ifBlank { topicSessions.firstOrNull()?.outcome.orEmpty() }
+        if (rawOutcome.isNotBlank()) {
+            val firstClause = rawOutcome.split(";", ".").firstOrNull()?.trim().orEmpty()
+            if (firstClause.length in 12..110) {
+                val lowered = firstClause.replaceFirstChar { it.lowercase() }
+                statements.add("Can I $lowered?")
+            }
+        }
+
+        // 4. Real question acceptance criteria or troubleshooting edge case
+        val firstCriteria = topicQuestions
+            .map { it.acceptanceCriteria.trim().trimEnd('.') }
+            .firstOrNull { it.length in 14..110 }
+        if (firstCriteria != null) {
+            val lowered = firstCriteria.replaceFirstChar { it.lowercase() }
+            statements.add("Can I verify my solution: $lowered?")
+        } else {
+            statements.add("Can I implement a small working example and test boundary or failure cases for $cleanName?")
+        }
+
+        // 5. Ensure at least 4 crisp practical statements (cap at 5 so self-check stays focused)
+        if (statements.size < 4) {
+            statements.add("Can I spot common mistakes, trade-offs, and debugging steps for $cleanName?")
+        }
+        if (statements.size < 4) {
+            statements.add("Can I solve a fresh problem on $cleanName independently before checking hints?")
+        }
+
+        return statements.take(5).mapIndexed { index, text ->
+            TopicSelfCheckSkill(
+                id = "${topic.id}::skill_$index",
+                statement = text
+            )
+        }
+    }
 }
 
 data class QuestionItem(
@@ -119,12 +237,20 @@ data class QuestionItem(
     val topicId: String,
     val topicName: String,
     val day: Int?,
+    val title: String = "",
     val difficulty: String,
     val type: String,
     val prompt: String,
-    val hint: String,
-    val answer: String,
-    val tags: List<String>
+    val acceptanceCriteria: String = "",
+    val hint: String = "",
+    val answer: String = "",
+    val how: String = "",
+    val platform: String = "",
+    val url: String = "",
+    val estimatedMinutes: Int = 0,
+    val prerequisites: String = "",
+    val sessionDays: List<Int> = emptyList(),
+    val tags: List<String> = emptyList()
 )
 
 data class TopicProjectItem(

@@ -7,10 +7,35 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Fast, lenient asset JSON loader for Bytewise curriculum, library, practice bank, and topic projects.
- * Uses org.json directly to handle mixed/optional field shapes cleanly without reflection overhead.
+ * Fast, cached, lenient asset JSON loader for Bytewise curriculum, library, practice bank, and topic projects.
+ * Caches valid parsed datasets in memory so the app never re-parses or stalls on a loading screen.
  */
 object CurriculumAssetLoader {
+
+    @Volatile
+    private var cachedCurriculum: CurriculumData? = null
+
+    @Volatile
+    private var cachedLibrary: LibraryCatalog? = null
+
+    @Volatile
+    private var cachedQuestions: List<QuestionItem>? = null
+
+    @Volatile
+    private var cachedTopicProjects: List<TopicProjectItem>? = null
+
+    fun peekCachedCurriculum(): CurriculumData? = cachedCurriculum?.takeIf { it.sessions.isNotEmpty() }
+
+    fun peekCachedLibrary(): LibraryCatalog? = cachedLibrary
+
+    fun peekCachedQuestions(): List<QuestionItem>? = cachedQuestions
+
+    fun clearCacheForTesting() {
+        cachedCurriculum = null
+        cachedLibrary = null
+        cachedQuestions = null
+        cachedTopicProjects = null
+    }
 
     private fun readAssetText(context: Context, path: String): String? {
         return try {
@@ -24,7 +49,7 @@ object CurriculumAssetLoader {
         for (k in keys) {
             if (!isNull(k)) {
                 val v = optString(k, "").trim()
-                if (v.isNotEmpty()) return v
+                if (v.isNotEmpty() && v != "null") return v
             }
         }
         return fallback
@@ -54,7 +79,7 @@ object CurriculumAssetLoader {
         val out = ArrayList<String>(length())
         for (i in 0 until length()) {
             val s = optString(i, "").trim()
-            if (s.isNotEmpty()) out.add(s)
+            if (s.isNotEmpty() && s != "null") out.add(s)
         }
         return out
     }
@@ -69,8 +94,12 @@ object CurriculumAssetLoader {
         return out
     }
 
-    suspend fun loadCoreCurriculum(context: Context): CurriculumData = withContext(Dispatchers.IO) {
-        val raw = readAssetText(context, "data/curriculum.json") ?: return@withContext CurriculumData()
+    suspend fun loadCoreCurriculum(context: Context, forceReload: Boolean = false): CurriculumData = withContext(Dispatchers.IO) {
+        if (!forceReload) {
+            cachedCurriculum?.takeIf { it.sessions.isNotEmpty() }?.let { return@withContext it }
+        }
+        val raw = readAssetText(context, "data/curriculum.json")
+            ?: throw IllegalStateException("Curriculum data asset (data/curriculum.json) could not be read.")
         val root = JSONObject(raw)
 
         val metaObj = root.optJSONObject("meta")
@@ -91,13 +120,17 @@ object CurriculumAssetLoader {
                 val rawDeliverables = when (val d = obj.opt("deliverables")) {
                     is JSONArray -> d.toStringList().joinToString("\n• ", prefix = "• ")
                     is String -> d.trim()
-                    else -> ""
+                    else -> obj.str("folder")
                 }
+                val masteryText = obj.str("mastery")
                 val rawExit = when (val e = obj.opt("exitCheck")) {
                     is JSONArray -> e.toStringList().joinToString("\n")
                     is String -> e.trim()
-                    else -> obj.str("exit_check", "check", "verify")
+                    else -> obj.str("exit_check", "check", "verify", fallback = masteryText)
                 }
+                val milestoneRaw = obj.str("milestone", "projectMilestone", "projectAction")
+                val cleanMilestone = if (milestoneRaw == "-") "" else milestoneRaw
+
                 sessions.add(
                     SessionItem(
                         day = day,
@@ -107,21 +140,28 @@ object CurriculumAssetLoader {
                         moduleName = obj.str("moduleName", "module", "module_name"),
                         topicId = obj.str("topicId", "topic_id"),
                         topicName = obj.str("topicName", "topic", "topic_name"),
-                        title = obj.str("title", "name", fallback = "Day $day"),
+                        title = obj.str("title", "name", fallback = "Session $day"),
+                        outcome = obj.str("outcome"),
                         task = obj.str("task", "study", "focus", "description", "summary"),
                         build = obj.str("build", "practice", "projectTask", "handsOn"),
+                        mastery = masteryText,
                         exitCheck = rawExit,
                         deliverables = rawDeliverables,
                         estimatedTime = obj.str("estimatedTime", "time", "duration", fallback = "60–90m"),
                         prerequisites = obj.str("prerequisites", "prereq"),
-                        resourceHint = obj.str("resourceHint", "resources", "reference"),
-                        milestone = obj.str("milestone", "projectMilestone"),
+                        resourceHint = obj.str("resourceHint", "resource", "resources", "reference"),
+                        milestone = cleanMilestone,
+                        questionIds = obj.optJSONArray("questionIds").toStringList(),
                         tags = tags
                     )
                 )
             }
         }
         sessions.sortBy { it.day }
+
+        if (sessions.isEmpty()) {
+            throw IllegalStateException("Curriculum asset contained 0 sessions.")
+        }
 
         val sessionsByModule = sessions.groupBy { it.moduleId }
         val sessionsByTopic = sessions.groupBy { it.topicId }
@@ -134,16 +174,19 @@ object CurriculumAssetLoader {
                 val id = obj.str("id", fallback = "T${i + 1}")
                 val topicSessions = sessionsByTopic[id].orEmpty()
                 val days = obj.optJSONArray("days").toIntList().ifEmpty { topicSessions.map { it.day } }
+                val firstDay = obj.nullableInt("startDay", "firstDay") ?: days.minOrNull() ?: 1
+                val lastDay = obj.nullableInt("endDay", "lastDay") ?: days.maxOrNull() ?: firstDay
                 topics.add(
                     TopicItem(
                         id = id,
                         name = obj.str("name", "title", fallback = id),
                         moduleId = obj.str("moduleId", "module_id", fallback = topicSessions.firstOrNull()?.moduleId.orEmpty()),
                         moduleName = obj.str("moduleName", "module", fallback = topicSessions.firstOrNull()?.moduleName.orEmpty()),
-                        startDay = obj.optInt("startDay", days.minOrNull() ?: 1),
-                        endDay = obj.optInt("endDay", days.maxOrNull() ?: 1),
+                        startDay = firstDay,
+                        endDay = lastDay,
                         sessionDays = days,
-                        goal = obj.str("goal", "summary", "description")
+                        goal = obj.str("outcome", "goal", "summary", "description"),
+                        projectIds = obj.optJSONArray("projectIds").toStringList()
                     )
                 )
             }
@@ -166,9 +209,9 @@ object CurriculumAssetLoader {
                         phase = obj.str("phase", "stage", fallback = modSessions.firstOrNull()?.phase.orEmpty()),
                         startDay = startDay,
                         endDay = endDay,
-                        sessionCount = obj.optInt("count", modSessions.size).coerceAtLeast(modSessions.size),
+                        sessionCount = obj.optInt("count", obj.optInt("days", modSessions.size)).coerceAtLeast(modSessions.size),
                         topicIds = obj.optJSONArray("topicIds").toStringList().ifEmpty { modTopics },
-                        overview = obj.str("overview", "summary", "description")
+                        overview = obj.str("outcome", "overview", "summary", "description")
                     )
                 )
             }
@@ -316,7 +359,7 @@ object CurriculumAssetLoader {
             }
         }
 
-        CurriculumData(
+        val parsed = CurriculumData(
             meta = meta.copy(total = sessions.size.coerceAtLeast(meta.total)),
             modules = modules,
             topics = topics,
@@ -327,9 +370,14 @@ object CurriculumAssetLoader {
             moduleIcons = moduleIcons,
             topicIcons = topicIcons
         )
+        cachedCurriculum = parsed
+        parsed
     }
 
-    suspend fun loadLibraryCatalog(context: Context): LibraryCatalog = withContext(Dispatchers.IO) {
+    suspend fun loadLibraryCatalog(context: Context, forceReload: Boolean = false): LibraryCatalog = withContext(Dispatchers.IO) {
+        if (!forceReload) {
+            cachedLibrary?.let { return@withContext it }
+        }
         val categories = mutableListOf<LibraryCategory>()
         val books = mutableListOf<LibraryBook>()
         val freeResources = mutableListOf<FreeResourceItem>()
@@ -398,14 +446,19 @@ object CurriculumAssetLoader {
             }
         }
 
-        LibraryCatalog(
+        val catalog = LibraryCatalog(
             categories = categories,
             books = books,
             freeResources = freeResources
         )
+        cachedLibrary = catalog
+        catalog
     }
 
-    suspend fun loadQuestions(context: Context): List<QuestionItem> = withContext(Dispatchers.IO) {
+    suspend fun loadQuestions(context: Context, forceReload: Boolean = false): List<QuestionItem> = withContext(Dispatchers.IO) {
+        if (!forceReload) {
+            cachedQuestions?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        }
         val raw = readAssetText(context, "data/question-bank.json") ?: return@withContext emptyList()
         val out = ArrayList<QuestionItem>(2600)
         try {
@@ -413,6 +466,12 @@ object CurriculumAssetLoader {
             val arr = root.optJSONArray("questions") ?: return@withContext emptyList()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val sessionDays = obj.optJSONArray("sessionDays").toIntList()
+                val title = obj.str("title")
+                val prompt = obj.str("prompt", "question", "q", fallback = title)
+                val acceptance = obj.str("acceptanceCriteria", "acceptance")
+                val how = obj.str("how", "approach")
+                val answer = obj.str("answer", "solution", "explanation", "keyPoints", fallback = acceptance)
                 out.add(
                     QuestionItem(
                         id = obj.str("id", fallback = "Q${i + 1}"),
@@ -420,22 +479,34 @@ object CurriculumAssetLoader {
                         moduleName = obj.str("moduleName", "module"),
                         topicId = obj.str("topicId", "topic_id"),
                         topicName = obj.str("topicName", "topic"),
-                        day = obj.nullableInt("day"),
+                        day = obj.nullableInt("day") ?: sessionDays.firstOrNull(),
+                        title = title,
                         difficulty = obj.str("difficulty", "level", fallback = "Core"),
                         type = obj.str("type", "kind", fallback = "Concept"),
-                        prompt = obj.str("question", "prompt", "q", "title"),
-                        hint = obj.str("hint", "approach", "clue"),
-                        answer = obj.str("answer", "solution", "explanation", "keyPoints"),
+                        prompt = prompt,
+                        acceptanceCriteria = acceptance,
+                        hint = obj.str("hint", "clue"),
+                        answer = answer,
+                        how = how,
+                        platform = obj.str("platform"),
+                        url = obj.str("url", "link"),
+                        estimatedMinutes = obj.nullableInt("estimatedMinutes", "minutes") ?: 0,
+                        prerequisites = obj.str("prerequisites", "prereq"),
+                        sessionDays = sessionDays,
                         tags = obj.optJSONArray("tags").toStringList()
                     )
                 )
             }
         } catch (_: Exception) {
         }
+        if (out.isNotEmpty()) cachedQuestions = out
         out
     }
 
-    suspend fun loadTopicProjects(context: Context): List<TopicProjectItem> = withContext(Dispatchers.IO) {
+    suspend fun loadTopicProjects(context: Context, forceReload: Boolean = false): List<TopicProjectItem> = withContext(Dispatchers.IO) {
+        if (!forceReload) {
+            cachedTopicProjects?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        }
         val raw = readAssetText(context, "data/topic-projects.json") ?: return@withContext emptyList()
         val out = ArrayList<TopicProjectItem>(1000)
         try {
@@ -460,6 +531,7 @@ object CurriculumAssetLoader {
             }
         } catch (_: Exception) {
         }
+        if (out.isNotEmpty()) cachedTopicProjects = out
         out
     }
 }
